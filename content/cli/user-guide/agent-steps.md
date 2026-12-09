@@ -227,6 +227,56 @@ refactor:
   on_success: next
 ```
 
+**Provider-Specific Options:**
+- `model`: Model in opencode's `provider/model` form, optionally with a variant (`provider/model#variant`)
+- `agent`: opencode agent to run the prompt with, such as `build` or `plan` (maps to `--agent`)
+- `files`: List of up to 100 files to attach to the message (each maps to `--file`)
+- `archived`: Create the session archived so it stays out of opencode's session list (boolean, maps to `--archived`; needs an opencode release that has the flag)
+- `permissions`: Permission rules for the step (see below); requires `agent`
+- `dangerously_skip_permissions`: Skip permission prompts (boolean, maps to `--dangerously-skip-permissions`)
+- `system_prompt`: Custom system message (inlined into the first message of a session)
+
+**Permissions:**
+
+opencode applies the last rule that matches a tool call, so `permissions` is an ordered list. Each entry maps one tool (or `*` for every tool) to `allow`, `ask` or `deny`, or to its own ordered list of pattern rules, as for `bash` commands. A single action, such as `permissions: deny`, applies to every tool.
+
+The rules are set globally and on the step's `agent`. opencode adds an agent's own permissions after the global ones, so a rule set only globally would lose to an agent configured to allow the tool; that is why `permissions` requires `agent`. Rules you leave out keep your opencode configuration's behaviour, including for MCP tools, so start with `"*": deny` when the step must not act. A step with `permissions` runs opencode on a private server (`--standalone`), which reads the rules from `OPENCODE_CONFIG_CONTENT` merged into any inline configuration already set; the shared background server that `opencode run` uses by default has already loaded its configuration and would ignore them.
+
+For example, a review that can only read: the diff is produced by a command step and attached, and the agent may read files but run nothing.
+
+```yaml
+diff:
+  type: step
+  command: git diff --no-color {{.inputs.base}}...HEAD > {{.inputs.workdir}}/review.diff
+  on_success: review
+
+review:
+  type: agent
+  provider: opencode
+  prompt: "Review the attached diff and report defects, most severe first."
+  options:
+    agent: plan
+    files:
+      - "{{.inputs.workdir}}/review.diff"
+    permissions:
+      - "*": deny
+      - read: allow
+      - glob: allow
+      - grep: allow
+  timeout: 600
+  on_success: report
+```
+
+Pattern rules follow the same order, the last match winning:
+
+```yaml
+permissions:
+  - "*": ask
+  - bash:
+      - "*": deny
+      - "git status": allow
+```
+
 ### OpenAI-Compatible Provider
 
 For any backend that implements the [Chat Completions API](https://platform.openai.com/docs/api-reference/chat) (OpenAI, Ollama, vLLM, Groq, LM Studio, etc.), use the `openai_compatible` provider. Unlike CLI-based providers, this sends HTTP requests directly — no CLI tool installation required.
