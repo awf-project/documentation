@@ -91,6 +91,18 @@ summary { cursor: pointer; }
 .prose a, .contents a, .pages a, .source a { color: #adcaff; }
 .prose a:hover, .contents a:hover, .pages a:hover, .source a:hover { color: var(--lime); }
 .prose pre { overflow-x: auto; padding: 1rem; border: 1px solid #343e50; border-left: 3px solid var(--cobalt); border-radius: .35rem; background: #101520; }
+.code-block { position: relative; }
+.copy-code { position: absolute; inset-block-start: 0; inset-inline-end: .5rem; transform: translateY(-50%); display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border: 1px solid #525866; border-radius: .25rem; background: #191e29; color: inherit; cursor: pointer; }
+.copy-code:hover, .copy-code[data-state="success"] { color: var(--lime); }
+.copy-code[data-state="error"] { color: #ffaba4; }
+.copy-code > span { display: none; }
+.copy-code[data-state="idle"] .copy-idle, .copy-code[data-state="success"] .copy-success, .copy-code[data-state="error"] .copy-error { display: flex; }
+.copy-code .icon { width: 1.15rem; height: 1.15rem; }
+@media (hover: hover) and (pointer: fine) {
+  .copy-code { inset-block-start: .5rem; transform: none; opacity: 0; pointer-events: none; }
+  .code-block:hover .copy-code, .copy-code:focus-visible { opacity: 1; pointer-events: auto; }
+}
+.copy-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .prose code { font: .9em/1.55 var(--mono); }
 .prose :not(pre) > code { background: #191e29; padding: .1em .22em; border-radius: .2em; }
 .prose table { display: block; overflow-x: auto; border-collapse: collapse; width: max-content; max-width: 100%; font-size: .95rem; }
