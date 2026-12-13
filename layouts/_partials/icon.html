@@ -1,5 +1,8 @@
 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 {{ if eq . "search" }}<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>
+{{ else if eq . "copy" }}<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>
+{{ else if eq . "check" }}<path d="m5 12 4 4L19 6"/>
+{{ else if eq . "error" }}<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5m0 4h.01"/>
 {{ else if eq . "cli" }}<rect x="2" y="3" width="20" height="18" rx="2"/><path d="M2 8h20m-16 4 3 2.5L6 17m6 0h4"/>
 {{ else if eq . "tower" }}<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5m-18 4 9 5 9-5"/>
 {{ else if eq . "zpm" }}<path d="m12 2 3 3-3 3-3-3 3-3Zm0 6v6m-7 3v-5h14v5"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/>

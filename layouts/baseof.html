@@ -20,5 +20,15 @@
 </div></header>
 <main id="main">{{ block "main" . }}{{ end }}</main>
 <footer><div class="shell foot"><span>AWF <span class="muted">/ Documentation</span></span><div><a href="https://awf-project.ai/">AWF website</a><a href="https://github.com/awf-project">GitHub</a></div></div></footer>
+{{ if .Section }}
+  <template id="copy-code-button">
+    <button type="button" class="copy-code" data-state="idle" aria-label="Copy code" title="Copy code">
+      <span class="copy-idle">{{ partial "icon.html" "copy" }}</span>
+      <span class="copy-success">{{ partial "icon.html" "check" }}</span>
+      <span class="copy-error">{{ partial "icon.html" "error" }}</span>
+    </button>
+  </template>
+  {{ with resources.Get "copy-code.js" | minify | fingerprint }}<script defer src="{{ .RelPermalink }}"></script>{{ end }}
+{{ end }}
 </body>
 </html>
