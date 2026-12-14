@@ -221,6 +221,12 @@ Both conversation features populate `state.conversation` on the step state with:
 
 These fields are visible in `awf history <workflow-id>` output and in the step state files under `storage/states/`.
 
+### Costs and Resumed Sessions
+
+The step's `CostUSD` is the sum of provider-reported costs for calls made during that step. In `mode: conversation`, it includes each new turn until the interaction ends. A single-mode step with `conversation: {}` records its one call. When `continue_from` resumes an earlier session, the new step excludes the earlier step's cost even though it receives the prior conversation history.
+
+An explicitly reported zero remains `0`; if the provider reports no usable cost, `CostUSD` is omitted. A failed call can still contribute its reported cost to the failed step. See [Agent step cost reporting](/cli/user-guide/agent-steps.md#cost-reporting) for the persisted state, transcript, and SSE outputs.
+
 ## Complete Examples
 
 ### Interactive Clarification Loop

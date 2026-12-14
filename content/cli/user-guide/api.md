@@ -401,33 +401,29 @@ Accept: text/event-stream
 This endpoint returns a Server-Sent Events stream. Keep the connection open to receive real-time step updates as the workflow executes. The stream closes automatically when the workflow reaches a terminal state (completed, failed, or cancelled).
 
 **Event stream example:**
+```text
+data: {"kind":"step.started","run_id":"run-123","seq":1,"status":"running","step":"read"}
+
+data: {"kind":"step.completed","run_id":"run-123","seq":2,"status":"completed","step":"read"}
+
+data: {"kind":"step.started","run_id":"run-123","seq":3,"status":"running","step":"analyze"}
+
+data: {"kind":"step.failed","run_id":"run-123","seq":4,"status":"failed","step":"analyze","error":"provider exited with status 1","cost_usd":0.003}
+
+data: {"kind":"workflow.failed","run_id":"run-123","seq":5,"status":"failed","error":"workflow failed"}
 ```
-event: step.started
-data: {"step_name":"read","status":"running","started_at":"2026-05-17T20:39:00Z"}
 
-event: step.completed
-data: {"step_name":"read","status":"completed","output":"package main...","completed_at":"2026-05-17T20:39:02Z"}
-
-event: step.started
-data: {"step_name":"analyze","status":"running","started_at":"2026-05-17T20:39:02Z"}
-
-event: step.failed
-data: {"step_name":"analyze","status":"failed","error":"timeout exceeded","completed_at":"2026-05-17T20:40:15Z"}
-
-event: workflow.failed
-data: {"workflow_name":"code-review","status":"failed","completed_at":"2026-05-17T20:40:15Z"}
-```
+Each frame carries a JSON `kind` in its `data` line. The stream omits an `event:` line. `cost_usd` is an optional number in USD: it contains the sum of provider-reported costs for the current agent step, including costs reported before a failure. A reported zero appears as `0`; no usable reported amount leaves the field absent. Resumed conversations exclude earlier steps' costs. The persisted state and [`step.completed` transcript entry](/cli/reference/transcript-schema.md#steppayload) carry the same step total; a failed step is projected as `step.failed` in SSE.
 
 **Event types:**
 
 | Event | Description | Fields |
 |-------|-------------|--------|
-| `step.started` | Step execution began | `step_name`, `status`, `started_at` |
-| `step.completed` | Step finished successfully | `step_name`, `status`, `output`, `cost_usd`, `completed_at` |
-| `step.failed` | Step execution failed | `step_name`, `status`, `error`, `cost_usd`, `completed_at` |
-| `workflow.completed` | Workflow completed | `workflow_name`, `status`, `completed_at` |
-| `workflow.failed` | Workflow failed or cancelled | `workflow_name`, `status`, `error`, `completed_at` |
-| `output` | Incremental step output | `step_name`, `output` |
+| `step.started` | Step execution began | `kind`, `run_id`, `seq`, `step`, `status` |
+| `step.completed` | Step finished successfully | `kind`, `run_id`, `seq`, `step`, `status`, optional `cost_usd` |
+| `step.failed` | Step execution failed | `kind`, `run_id`, `seq`, `step`, `status`, `error`, optional `cost_usd` |
+| `workflow.completed` | Workflow completed | `kind`, `run_id`, `seq`, `status` |
+| `workflow.failed` | Workflow failed or cancelled | `kind`, `run_id`, `seq`, `status`, `error` |
 
 **Polling interval:** Events are emitted every ~200ms as state transitions occur.
 

@@ -1718,6 +1718,14 @@ log_details:
 
 In conversation mode (`continue_from`), `TokensInput` includes all prior turns. In single-turn mode, `TokensInput` is `0` and `TokensOutput` equals `TokensUsed`.
 
+## Cost Reporting
+
+When a provider reports a price, AWF records `CostUSD` on the agent step's persisted state. The amount is in US dollars and covers the provider calls made for that step. If a provider emits several billable events during one call, AWF adds their reported amounts. It does not estimate a price from token counts or provider rate cards.
+
+For `mode: conversation`, the step total adds the reported cost of each new turn. A session-tracked step using `conversation: {}` records its single turn. A step using `continue_from` counts only its new calls; the prior step's cost is not charged to the resumed step again. See [Conversation Mode & Session Tracking](/cli/user-guide/conversation-steps.md#costs-and-resumed-sessions).
+
+If the provider reports a cost and then fails, the failed step retains that amount along with its error. A reported cost of `0` is present as zero; when no usable amount is reported, the cost field is absent. The same step total appears in persisted state, the [`step.completed` transcript payload](/cli/reference/transcript-schema.md#steppayload), and the [HTTP event stream](/cli/user-guide/api.md#real-time-event-streaming) when those outputs are available.
+
 ## Best Practices
 
 ### 1. Keep Prompts Focused

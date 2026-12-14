@@ -182,6 +182,11 @@ schema_json = '{"type":"object","properties":{"path":{"type":"string"}},"require
 | `[capabilities] required` | List of capability names the extension may call (see the table above).                                                                                                     |
 | `[[tools]]`               | One block per tool: `name`, `description`, and `schema_json` (a JSON Schema string for the tool's input). Tools are merged into the MCP registry as `tower_<name>_<tool>`. |
 
+Discovery validates tool declarations before registering them: names and descriptions must be
+non-empty, each `schema_json` must parse to a JSON object, and tool names must be unique within the
+manifest. Invalid manifests are skipped, so a lazy tool with an invalid declaration never appears in
+`tools/list`.
+
 ---
 
 ## Discovery and activation
@@ -332,7 +337,7 @@ The reference extensions live in `extensions/`:
 
 | Extension                     | Activation | Highlights                                                                                                                                                                                                                                                                                                                                                  |
 | ----------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `extensions/hello`            | lazy       | Minimal example — a single `greet` tool, no events, no capabilities. The smallest possible extension.                                                                                                                                                                                                                                                       |
+| `extensions/hello`            | lazy       | Rust SDK example — a single `greet` tool, no events, no capabilities. Its `Plugin` implementation embeds the shipped manifest and starts through `extension_sdk::run`.                                                                                                                                                                                          |
 | `extensions/ast`              | eager      | Tree-sitter AST analysis plus anchored symbol edits. Subscribes to `fileIndexed`/`fileChanged`, uses `read_file`/`list_files`/`index_get`/`index_put`/`request_apply_edits`/`log`. Tools: `get_outline`, `find_symbols`, `search_symbols`, `reindex`, `read_symbol`, `replace_symbol_body`, `insert_before_symbol`, `insert_after_symbol`, `delete_symbol`. |
 | `extensions/lsp`              | eager      | Language-server bridge. Subscribes to `fileChanged`/`fileDeleted`, uses `read_file`/`notify`/`log`/`request_apply_edits`. Tools: `diagnostics`, `definition`, `references`, `hover`, `implementations`, `rename`.                                                                                                                                           |
 | `extensions/lint`             | lazy       | Standalone linter runner. Uses `read_file`/`list_files`/`request_apply_edits`/`log`, runs configured external linters read-only, returns LSP-shaped diagnostics, and applies structured fixes through the host. Tools: `check`, `fix`.                                                                                                                      |
@@ -361,39 +366,17 @@ the full linter process tree when the command expires.
 See [mcp-tools.md](/tower/reference/mcp-tools.md#standalone-lint-tools) for the `tower_lint_check` and
 `tower_lint_fix` wire contracts and the full lint configuration reference.
 
-### Minimal walkthrough (`hello`)
+### Rust SDK walkthrough (`hello`)
 
-1. Write a native binary that:
-   - reads newline-delimited JSON-RPC requests from stdin and writes responses to stdout;
-   - on `initialize`, replies with its `tools` (the `greet` tool), an empty `events` list, and an
-     empty `capabilities` list;
-   - on `invokeTool` with `name = "greet"`, returns a greeting JSON value;
-   - on `shutdown`, flushes and exits.
-2. Write `extension.toml`:
+The Rust `extension_sdk` crate owns the stdio loop, initialization, tool and event dispatch, HostCall
+response matching, and shutdown. Authors implement `Plugin`, embed the same `extension.toml` that the
+host reads during discovery, and call `extension_sdk::run(plugin)` from the binary. The SDK derives
+initialization metadata from that manifest; the tool's name, description, and schema have no second
+declaration in Rust. `extensions/hello` is the working example.
 
-   ```toml
-   name       = "hello"
-   version    = "0.1.0"
-   command    = ["hello_extension"]
-   activation = "lazy"
-
-   [[tools]]
-   name        = "greet"
-   description = "Return a greeting string."
-   schema_json = '{"type":"object","properties":{"name":{"type":"string"}}}'
-   ```
-
-3. Drop the binary + manifest into an extension scope (global XDG dir or `<workspace>/.tower/extensions/<name>/`)
-   and restart `tower`. The tool appears in `tools/list` as `tower_hello_greet`.
-
-For an extension that needs workspace access (like `ast`), declare the capabilities you call in
-`[capabilities] required` and use the corresponding host-call methods; for one that reacts to file
-changes (like `ast`/`lsp`), declare your event subscriptions in `[events] subscribe` and choose
-`eager` activation if you subscribe to events.
-
-The shared protocol types (`Request`, `Response`, `Event`, `HostCall`, `ExtensionManifest`,
-`Capability`, `ToolDecl`, `PROTOCOL_VERSION`) are available from the `extension_protocol` crate if you
-write the extension in Rust.
+See [Author a Rust extension](/tower/user-guide/author-rust-extension.md) for the manifest, plugin,
+build, and installation steps. Extensions written without the Rust SDK can continue to use the
+[`extension_protocol` wire contract](/tower/reference/extensions.md#wire-protocol).
 
 ---
 
@@ -403,3 +386,4 @@ write the extension in Rust.
 - [mcp-tools.md](/tower/reference/mcp-tools.md) — the native `tower_*` tools and the extension tools in full detail
 - [getting-started.md](/tower/getting-started/installation.md) — build, run, and configure extensions for a workspace
 - [development.md](/tower/development/development.md) — quality gate, CI, test strategy, contributing
+- [Author a Rust extension](/tower/user-guide/author-rust-extension.md) — build a native sidecar with the SDK
