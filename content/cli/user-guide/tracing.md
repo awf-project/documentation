@@ -138,7 +138,11 @@ The root span represents the entire workflow execution.
 - `workflow.name` — Workflow name
 - `workflow.version` — Workflow version (if defined in YAML)
 - `execution_id` — Unique execution ID
+- `workflow_id` — Stable workflow identity across resumes
+- `attempt_id` — Unique identity for this run or resume
+- `parent_attempt_id` — Immediate previous attempt on resumed runs; absent on initial runs
 - `user` — User who initiated the workflow
+- `workflow.outcome` — Terminal `success`, `failure`, or `cancellation` on the root span
 
 **Example:**
 ```json
@@ -150,13 +154,18 @@ The root span represents the entire workflow execution.
     "workflow.name": "data-pipeline",
     "workflow.version": "1.2.0",
     "execution_id": "550e8400-e29b-41d4-a716-446655440000",
-    "user": "deploy-bot"
+    "user": "deploy-bot",
+    "workflow.outcome": "success"
   },
   "startTime": "2026-02-20T15:30:00Z",
   "endTime": "2026-02-20T15:30:45Z",
   "status": "OK"
 }
 ```
+
+Only the root span receives `workflow.outcome`. A failed workflow also sets its root span status to OpenTelemetry `Error`. Success and cancellation do not set an error status for the root span.
+
+The same correlation attributes are attached to child spans. `awf resume` uses the project's telemetry configuration and standard OpenTelemetry environment settings; a resumed attempt gets a new `attempt_id` while retaining `workflow_id`. Join spans with [plugin events](/cli/user-guide/plugin-events.md) and [audit entries](/cli/reference/audit-trail-schema.md) by `(workflow_id, attempt_id)`. Older telemetry is not backfilled.
 
 ### Step Spans: `step.<name>`
 

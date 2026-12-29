@@ -81,18 +81,21 @@ Run this once at the project root you want Tower to index:
 tower init
 ```
 
-This creates:
+This creates or updates:
 
-| File                 | Purpose                                                                      |
-| -------------------- | ---------------------------------------------------------------------------- |
-| `.towerignore`       | Authoritative ignore rules for the Tower index, independent of `.gitignore`. |
-| `.tower/config.toml` | Local Tower configuration, including formatter/linter/debug settings.        |
+| File                       | Purpose                                                                      |
+| -------------------------- | ---------------------------------------------------------------------------- |
+| `.towerignore`             | Authoritative ignore rules for the Tower index, independent of `.gitignore`. |
+| `.tower/config.toml`       | Local Tower configuration, including formatter/linter/debug settings.        |
+| `AGENTS.md` or `CLAUDE.md` | Tower MCP guidance in the selected root instruction file. |
 
 The generated configuration uses the canonical `[extensions]` and
 `[formatter.tools.<id>]` sections. **BREAKING:** an existing `[plugins]` section now
 prevents startup and requires manual migration. `tower init` never overwrites an
-existing configuration or ignore file; see
-[Configuration](/tower/user-guide/configuration.md) for the schema and migration steps.
+existing configuration or ignore file. It selects an existing `AGENTS.md` before `CLAUDE.md`,
+or creates `AGENTS.md` if neither exists. Run `tower init --sync-instructions` to refresh only
+the guidance; see [Configuration](/tower/user-guide/configuration.md) for selection, recovery,
+schema, and migration steps.
 
 Tower does not impose a finite duration limit on operations by default. Configure an explicit
 positive timeout when a bounded operation is required; shutdown, cancellation, crash detection,

@@ -805,6 +805,8 @@ review:
 
 When executed, the AGENTS.md content is stripped of frontmatter and injected as the system prompt to the agent, establishing the persona before the user prompt is sent.
 
+The same role lookup and prompt composition apply when you start a workflow with `awf run`, trigger it through `awf serve`'s HTTP API, or continue it with `awf resume`. If the referenced role cannot be found, execution stops with a role configuration error on each path. A resumed workflow resolves its role from the resumed workflow's configuration; keep that role available when resuming on another machine.
+
 ### Multiple Roles
 
 A single agent step uses one role only. To combine multiple personas, either:

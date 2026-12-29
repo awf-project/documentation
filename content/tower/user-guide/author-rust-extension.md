@@ -6,7 +6,8 @@ description: "Build a native Tower sidecar using the Rust extension SDK."
 
 The `extension_sdk` crate lets a Rust extension implement tools and lifecycle hooks without writing a
 JSON-RPC loop. This guide follows the repository's `extensions/hello` example. The SDK and example
-are part of the Tower Cargo workspace; the SDK currently exposes a typed `read_file` HostCall.
+are part of the Tower Cargo workspace. The seven bundled extensions also use this public SDK and
+the shared `extension_protocol` types.
 For the full manifest and sidecar contracts, see the [extension reference](/tower/reference/extensions.md).
 
 ## Declare the extension
@@ -18,6 +19,7 @@ initialization, so there is one source for each tool's name, description, and in
 ```toml
 name       = "hello"
 version    = "0.1.0"
+protocol_version = 1
 command    = ["hello_extension"]
 activation = "lazy"
 
@@ -31,6 +33,10 @@ Each tool needs a non-empty name and description and a `schema_json` value that 
 object. Tool names must be unique within the manifest. Invalid declarations are rejected during
 discovery, before a lazy sidecar starts. An extension that subscribes to workspace events must use
 `activation = "eager"` and declare the methods under `[events] subscribe`.
+
+`version` is the package's SemVer version. The separate, top level integer `protocol_version`
+declares the wire contract; the current value is `1`. A new package needs it to pass
+`tower extension check`. Older installed manifests can still be discovered without it.
 
 ## Implement the plugin
 
@@ -96,10 +102,13 @@ fn invalid_params() -> PluginError {
 `initialize`, `deliver_event`, and `shutdown` are optional `Plugin` hooks. Override them to prepare
 state, handle subscribed events, or release resources. Each hook receives `&mut dyn HostContext`;
 `host.read_file(path)` makes a typed workspace read when `read_file` is declared in
-`[capabilities] required`. A file read during `initialize` finishes before the SDK acknowledges
-initialization. While any HostCall awaits its reply, the SDK preserves inbound host requests and
-replays them in arrival order afterward. The current SDK facade exposes `read_file`; other host
-capabilities in the wire protocol do not yet have typed SDK methods.
+`[capabilities] required`. The SDK also exposes typed methods for listing files, index get/put,
+format requests, structured edits, logging, resource-update notifications, and bounded agent-memory
+storage operations. Declare the matching capability in the manifest; the host rejects undeclared
+calls. A file read during `initialize` finishes before the SDK acknowledges initialization. While
+any HostCall awaits its reply, the SDK preserves inbound host requests and replays them in arrival
+order afterward. For background resource updates, obtain the cloneable `notification_sink()` from
+`HostContext`; it can only send `notify_resource_updated` and does not provide general HostCalls.
 
 ## Run and install it
 
@@ -123,9 +132,15 @@ want Tower to index:
 
 ```bash
 cargo build -p hello_extension --bin hello_extension
+cargo build -p core_engine --bin tower
 workspace_dir=/absolute/path/to/workspace
 mkdir -p "$workspace_dir/.tower/extensions/hello"
-cp extensions/hello/extension.toml target/debug/hello_extension "$workspace_dir/.tower/extensions/hello/"
+cp target/debug/hello_extension "$workspace_dir/.tower/extensions/hello/"
+# The checked-in hello manifest predates strict package checking. Add the
+# top level protocol version when copying it into a package.
+awk '/^version / { print; print "protocol_version = 1"; next } { print }' \
+  extensions/hello/extension.toml > "$workspace_dir/.tower/extensions/hello/extension.toml"
+target/debug/tower extension check "$workspace_dir/.tower/extensions/hello"
 ```
 
 The installed directory contains:
@@ -140,6 +155,10 @@ Restart the Tower daemon to rediscover the manifest. `tools/list` then exposes
 `tower_hello_greet`. Because `hello` is lazy, Tower starts its process on the first invocation;
 calling it with `{"name":"Tower"}` returns `"Hello, Tower!"`, and omitting `name` returns
 `"Hello, World!"`.
+
+`extension check` validates the manifest, supported protocol version, capabilities, and contained
+executable without starting the sidecar or daemon. Run it against the assembled directory, with
+the manifest and executable together, rather than the unbuilt source directory.
 
 The SDK reports unknown tools and invalid parameters as JSON-RPC errors without terminating its
 loop. It also handles protocol shutdown and exits after acknowledging it. Existing native sidecars

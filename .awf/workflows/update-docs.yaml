@@ -1,0 +1,90 @@
+name: update-docs
+version: "1.0.0"
+description: Update one product's English documentation from an upstream pull request
+
+inputs:
+  - name: update_type
+    type: string
+    default: feature
+    validation:
+      enum: [feature, bugfix, breaking, docs]
+  - name: repository
+    type: string
+    required: true
+    validation:
+      enum: [awf-project/zpm, awf-project/cli, awf-project/tower, awf-project/ztick]
+  - name: pull_request
+    type: string
+    required: true
+    validation:
+      pattern: "^[1-9][0-9]*$"
+
+states:
+  initial: prepare
+  prepare:
+    type: step
+    script_file: "{{.awf.scripts_dir}}/prepare-docs.sh"
+    on_success: write_docs
+    on_failure: {message: "Could not prepare the documentation branch or read the upstream PR."}
+
+  write_docs:
+    type: agent
+    provider: codex
+    role: doc-writer
+    skills: [docs]
+    prompt_file: "{{.awf.prompts_dir}}/docs-updater.md"
+    options:
+      model: gpt-6-sol
+      sandbox: workspace-write
+    retry:
+      max_attempts: 2
+      backoff: exponential
+      initial_delay: 5s
+      max_delay: 30s
+      retryable_exit_codes: [124, 1]
+    timeout: 600
+    on_success: check_scope
+    on_failure: {message: "Documentation update failed. Inspect the working tree."}
+
+  check_scope:
+    type: step
+    command: |
+      set -eu
+      section='content/{{.states.prepare.Output}}'
+      outside=$(git status --porcelain --no-renames -uall -- . ":(exclude)$section/*.md")
+      if [ -n "$outside" ]; then
+        echo "$outside" >&2
+        exit 1
+      fi
+      changes=$(git status --porcelain -uall -- "$section/")
+      if [ -z "$changes" ]; then printf unchanged; else printf changed; fi
+    transitions:
+      - when: "states.check_scope.ExitCode == 0 and states.check_scope.Output == 'unchanged'"
+        goto: return_to_main
+    on_success: check_site
+    on_failure: {message: "Could not verify that only the target product's Markdown changed."}
+
+  check_site:
+    type: step
+    command: make check
+    on_success: commit_and_pr
+    on_failure: {message: "Site validation failed. Inspect the documentation branch."}
+
+  commit_and_pr:
+    type: call_workflow
+    workflow: commit
+    inputs:
+      pr: true
+    on_success: return_to_main
+    on_failure: {message: "Could not commit the documentation and open a PR."}
+
+  return_to_main:
+    type: step
+    command: git switch main
+    on_success: done
+    on_failure: {message: "Could not switch back to main."}
+
+  done:
+    type: terminal
+    status: success
+    message: "Documentation {{.states.check_scope.Output}} for {{.inputs.repository}}#{{.inputs.pull_request}}"

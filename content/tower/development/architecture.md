@@ -32,10 +32,12 @@ is the kernel extension point.
 │   ─────────────────      ───────────────────    ───────     ────   ──────── │
 │   NativeToolRegistry     SidecarHostAdapter     Sled        RealFs Notify   │
 │   ExtensionMergedRegistry  ExtensionSupervisor  Adapter            Adapter  │
+│   Workspace event history: SledWorkspaceEventStore / in-memory store       │
 │   serve() transport      discovery / manifest                               │
 └──────┬─────────────────────────┬───────────────────┬────────────────────────┘
        │ SearchUseCase           │ ExtensionHostPort  │ StoragePort
        │ FileMutationUseCase     │ FormatQueuePort    │ FileSystemPort
+       │ WorkspaceEventUseCase   │ WorkspaceEventStorePort
        │                         │ AstIndexPort       │
 ┌──────▼─────────────────────────▼───────────────────▼────────────────────────┐
 │  PORTS (traits)                                                             │
@@ -44,6 +46,8 @@ is the kernel extension point.
 │   ─────────────────          ─────────────────                              │
 │   SearchUseCase              StoragePort      (get/put/put_batch/delete/     │
 │   FileMutationUseCase         blobs/scan-complete marker)                   │
+│   WorkspaceEventUseCase      WorkspaceEventStorePort (append/replay/        │
+│                              checkpoints/retention)                        │
 │                              FileSystemPort   (read/write/rename/delete/    │
 │                               mkdir/scan)                                   │
 │                              AstIndexPort     (index cache get/put)         │
@@ -58,6 +62,7 @@ is the kernel extension point.
 │   ProjectWorkspace   FileId (generational)   VirtualFile   RelativePath     │
 │   InvertedIndex      SearchService           FileMutationService            │
 │   GlobalReplaceService   ExtensionRegistry   ExtensionInstance (trait)      │
+│   WorkspaceEventService  WorkspaceEvent / SubscriberCheckpoint             │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -69,6 +74,13 @@ The host derives a project-and-extension-private namespace for the active `agent
 when it declares the storage capability. The durable adapter commits canonical records and baseline lexical
 projections atomically under `.tower/agent_memory/`; the in-memory adapter follows the same port
 contract. See [ADR 0011](/tower/adr/0011-host-owned-agent-memory-storage.md) for the storage decision.
+
+Workspace event replay has a separate domain use case and store port. The production store shares
+the VFS Sled database so a committed file projection and event can be flushed before success;
+the in-memory store passes the same behavioral contract. The existing extension publisher remains
+responsible for live generation-local delivery. See the
+[workspace event replay reference](/tower/reference/workspace-event-replay.md) for the application
+contract and [ADR 0013](/tower/adr/0013-persistent-workspace-event-replay.md) for the decision.
 
 The `domain/` module contains `#![forbid(unsafe_code)]` and imports **zero** infrastructure
 crates. There is no `sled`, `std::process`, `notify`, or `std::fs` anywhere under `domain/`.
@@ -92,11 +104,13 @@ crates/
 ├── core_engine/           Host binary (tower) + lib
 │   └── src/
 │       ├── domain/        Pure business logic; no I/O
-│       │   └── extension_host/  ExtensionRegistry, ExtensionInstance trait (policy only)
+│       │   ├── extension_host/  ExtensionRegistry, ExtensionInstance trait (policy only)
+│       │   └── workspace_event/ WorkspaceEventService, event and replay model
 │       ├── ports/         Trait contracts (inbound + outbound)
 │       └── adapters/      Concrete infrastructure wiring
 │           ├── fs/        RealFs (std::fs), workspace_scan (ignore crate)
 │           ├── storage/   SledStorageAdapter (sled 0.34)
+│           ├── workspace_event/ Sled and in-memory event stores
 │           ├── watcher/   NotifyWatcherAdapter (notify 6.1)
 │           ├── mcp/       JSON-RPC transport, NativeToolRegistry, ExtensionMergedRegistry
 │           ├── config/    .tower/config.toml parser

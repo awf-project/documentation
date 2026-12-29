@@ -20,9 +20,11 @@ AWF uses standardized exit codes to indicate the type of error that occurred.
 ## Error Categories
 
 For persisted execution outcomes, `success` is paired with exit code `0`, while
-`failure` is always paired with a non-zero code. When a failed or cancelled
+`failure` and `cancellation` are always paired with non-zero codes. When a failed or cancelled
 execution has no more precise code, AWF uses code `3` (`Execution Error`). The
-normalized value is shared by the audit trail and execution history.
+normalized value is shared by the audit trail and execution history. A cancellation
+retains the existing process exit behavior; read the audit `status`, plugin event
+`outcome`, or root span `workflow.outcome` to distinguish it from failure.
 
 ### Exit Code 0: Success
 

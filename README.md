@@ -33,6 +33,18 @@ The checker validates internal links, heading anchors, redirects from older URLs
 2. Write in English. Give a new page a descriptive `title` and a stable `slug`. Link to other guides by their content paths, such as `[Input validation](/cli/reference/validation.md)`. Hugo resolves these to published URLs and includes new guides in search.
 3. If you move a page, add its former URL to `aliases` so existing bookmarks still work. Preview the change with `make serve`, then run `make check` before opening a pull request.
 
+## Update guides from a product pull request
+
+Run [update-docs](.awf/workflows/update-docs.yaml) from a clean portal checkout with AWF, Codex, an authenticated GitHub CLI and the AWF `doc-writer` role, `docs` skill and `commit` workflow installed. The writing step uses `gpt-6-sol`. Replace `123` with the upstream PR number.
+
+```sh
+awf run update-docs -i repository=awf-project/zpm -i pull_request=123 -i update_type=feature
+```
+
+Use `awf-project/zpm`, `awf-project/cli`, `awf-project/tower` or `awf-project/ztick`. The update type defaults to `feature` and also accepts `bugfix`, `breaking` or `docs`.
+
+Each run starts from updated `main` and creates a local branch named `docs/<product>-pr-<number>`. If the guides need changes, AWF checks the file scope, runs `make check` and calls `commit` to push and open a portal PR. A successful run returns to `main`. If the branch already exists, inspect it before retrying.
+
 ## How the site is published
 
 Hugo turns the Markdown in [content/](content/) into static HTML using the templates in [layouts/](layouts/). It also builds a search index that the browser loads when a reader opens the search page. The [GitHub Pages workflow](.github/workflows/pages.yml) runs `make check` on pull requests and publishes the generated site after a successful build on `main`.

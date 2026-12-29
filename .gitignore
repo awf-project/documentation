@@ -3,3 +3,8 @@
 .hugo_build.lock
 /.tower/*
 !/.tower/config.toml
+!/.awf/
+/.awf/*
+!/.awf/workflows/
+!/.awf/prompts/
+!/.awf/scripts/

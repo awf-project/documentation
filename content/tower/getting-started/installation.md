@@ -180,13 +180,15 @@ In a second terminal (or pipe input to the process), send JSON-RPC messages.
 
 ### Configure the workspace
 
-`tower init` creates a canonical `.tower/config.toml` alongside `.towerignore`. The generated
-configuration uses native sidecar settings under `[extensions]` and host-owned formatter commands
-under `[formatter.tools.<id>]`; it does not create an index-completion marker or start external
-tools. Existing files are preserved byte-for-byte.
+`tower init` creates a canonical `.tower/config.toml` alongside `.towerignore`, then adds Tower MCP
+guidance to the root `AGENTS.md` (or `CLAUDE.md` when only that instruction file exists). The
+generated configuration uses native sidecar settings under `[extensions]` and host-owned formatter
+commands under `[formatter.tools.<id>]`; initialization does not create an index-completion marker
+or start external tools. Existing configuration and ignore files are preserved byte-for-byte.
 
-See [Configuration](/tower/user-guide/configuration.md) for formatter fields, extension disabling, and
-the required manual migration for obsolete `[plugins]` configuration.
+See [Configuration](/tower/user-guide/configuration.md) for instruction refresh and recovery,
+formatter fields, extension disabling, and the required manual migration for obsolete `[plugins]`
+configuration.
 
 ### Handshake
 

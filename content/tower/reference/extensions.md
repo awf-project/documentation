@@ -105,10 +105,10 @@ side and to the `Event::FileIndexed` / `FileChanged` / `FileDeleted` variants on
 is the numeric VFS file identifier; `path` is workspace-relative.
 
 > Event delivery is **per-extension isolated**: a fault in one subscribed extension never blocks
-> delivery to the others. The host does **not** buffer or replay history — an extension that needs
+> delivery to the others. During normal operation the host does **not** buffer or replay history — an extension that needs
 > events must use **eager** activation (see below), because a lazily-spawned extension would miss
 > everything emitted before its first activation. The discovery loader rejects any `lazy` extension
-> that declares event subscriptions.
+> that declares event subscriptions. An explicit [reload](/tower/user-guide/reload-running-extension.md) fences and buffers post-snapshot events for its candidate until activation.
 
 ---
 
@@ -129,6 +129,7 @@ rejected with a protocol error.
 | `request_format`      | `workspace/requestFormat` | `FormatQueuePort`    | Enqueue a workspace file for formatting.                                                                                                                               |
 | `notify`              | `notify/resourceUpdated`  | MCP push channel     | Push a `notifications/resources/updated` event to subscribed MCP clients (best-effort, no round trip).                                                                 |
 | `log`                 | `log`                     | host logging         | Emit a log line (`trace`/`debug`/`info`/`warn`/`error`) through the host.                                                                                              |
+| `agent_memory_storage` | `AgentMemoryStorageGet`, `AgentMemoryStorageScan`, `AgentMemoryStorageTransact` | Host-owned memory storage | Bounded, namespaced memory reads, scans, and conditional transactions. The host derives the namespace; the sidecar does not supply one. |
 
 ### Capability security
 
@@ -138,8 +139,11 @@ rejected with a protocol error.
   Empty paths, absolute paths, and any path containing a `..` traversal component (`..`, leading
   `../`, embedded `/../`, trailing `/..`) are rejected with a JSON-RPC error. Extensions cannot escape
   the workspace root.
-- **No ambient access**: an extension has no special filesystem, network, or storage-cache access. The
-  only way into the workspace is through the declared capability callbacks above.
+- **Workspace boundary**: HostCalls grant no ambient access to workspace files, network services,
+  or the host's storage cache. The sidecar remains a native OS process, so bundled operations such
+  as debugger processes, configured linter commands, and semantic-context's private SQLite and
+  embeddings client retain their process-level authority. Installing an extension is therefore a
+  trust decision; the manifest capability list controls its HostCalls, not all OS process activity.
 
 ---
 
@@ -152,10 +156,13 @@ capabilities it requires.
 ```toml
 name    = "ast"
 version = "0.1.0"
+protocol_version = 1
 # Command to spawn (argv[0] + args). Resolved relative to the extension directory at runtime.
 command    = ["ast_extension"]
 # "eager" (spawn at startup) or "lazy" (spawn on first invocation). Default: "lazy".
 activation = "eager"
+# Opt in only if replacing the process loses no extension-owned state.
+# reload = "stateless"
 
 # Events to subscribe to. Eager activation is required if any are listed.
 [events]
@@ -176,8 +183,10 @@ schema_json = '{"type":"object","properties":{"path":{"type":"string"}},"require
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`                    | Unique extension identifier (snake_case recommended). Used as the `tower_<name>_*` tool namespace and matched against the disable list.                                    |
 | `version`                 | SemVer string.                                                                                                                                                             |
+| `protocol_version`        | Top level integer wire contract version. Current supported value: `1`; required by static `extension check`.                                                               |
 | `command`                 | Argv to spawn the child process.                                                                                                                                           |
 | `activation`              | `eager` (spawn at startup) or `lazy` (spawn on first tool call / event). Defaults to `lazy`.                                                                               |
+| `reload`                  | `stateless` opts an already running extension into explicit reload. Defaults to `unsupported`. Extensions with owned sessions, language servers, or background jobs are ineligible. |
 | `[events] subscribe`      | List of event methods (`event/fileIndexed`, `event/fileChanged`, `event/fileDeleted`). Requires `eager` activation.                                                        |
 | `[capabilities] required` | List of capability names the extension may call (see the table above).                                                                                                     |
 | `[[tools]]`               | One block per tool: `name`, `description`, and `schema_json` (a JSON Schema string for the tool's input). Tools are merged into the MCP registry as `tower_<name>_<tool>`. |
@@ -186,6 +195,13 @@ Discovery validates tool declarations before registering them: names and descrip
 non-empty, each `schema_json` must parse to a JSON object, and tool names must be unique within the
 manifest. Invalid manifests are skipped, so a lazy tool with an invalid declaration never appears in
 `tools/list`.
+
+Static package checking is stricter than installed discovery. Existing installed manifests without
+`protocol_version` remain discoverable, but packages prepared for distribution must declare it.
+`tower extension check <package-directory>` validates the package without launching the sidecar or
+daemon. The directory must contain `extension.toml` and the executable named by `command`.
+
+For the configuration, compatibility rules, and MCP request, see [Reload a running extension](/tower/user-guide/reload-running-extension.md).
 
 ---
 
@@ -372,7 +388,9 @@ The Rust `extension_sdk` crate owns the stdio loop, initialization, tool and eve
 response matching, and shutdown. Authors implement `Plugin`, embed the same `extension.toml` that the
 host reads during discovery, and call `extension_sdk::run(plugin)` from the binary. The SDK derives
 initialization metadata from that manifest; the tool's name, description, and schema have no second
-declaration in Rust. `extensions/hello` is the working example.
+declaration in Rust. The seven bundled extensions use this same contract. `extensions/hello` is the
+minimal example; its checked-in manifest needs a top level `protocol_version = 1` before static
+package checking.
 
 See [Author a Rust extension](/tower/user-guide/author-rust-extension.md) for the manifest, plugin,
 build, and installation steps. Extensions written without the Rust SDK can continue to use the
@@ -387,3 +405,4 @@ build, and installation steps. Extensions written without the Rust SDK can conti
 - [getting-started.md](/tower/getting-started/installation.md) — build, run, and configure extensions for a workspace
 - [development.md](/tower/development/development.md) — quality gate, CI, test strategy, contributing
 - [Author a Rust extension](/tower/user-guide/author-rust-extension.md) — build a native sidecar with the SDK
+- [Validate a release package](/tower/development/release-extension-validation.md) — assemble and check the bundled archive locally
