@@ -52,6 +52,22 @@ Tower applies indexed, changed, and deleted file events to the affected path. Re
 the embedding model, vector dimensions, or chunking settings, or when the tool reports
 `status: "reindex_required"`. The index can be recreated from the eligible workspace files.
 
+On daemon restart, catch-up reads and chunks eligible files again. It reuses a path's stored
+embeddings only when all chunks match and the provider, normalized embeddings endpoint, model,
+dimensions, and chunking settings match. Changed paths are embedded again; a changed endpoint
+also prevents reuse, even if it serves the same model. An index created before Tower recorded
+embedding endpoints remains readable, but its vectors are embedded again on the first catch-up.
+No manual database migration is needed. `tower_semantic_reindex` always recomputes every embedding,
+including those catch-up could reuse.
+
+If `embedding.dimensions` is unset, catch-up checks the provider's current vector width before
+publishing reused vectors. When every nonempty path is reused, this takes one single-input
+provider request. If the width changed, Tower embeds the affected paths again rather than
+publishing mixed vector widths. Set `embedding.dimensions` to the model's actual vector size to
+avoid that probe; a provider response with another size then fails with
+`provider_dimension_mismatch`. See [workspace configuration](/tower/user-guide/configuration.md)
+for the embedding batch size and timeouts.
+
 ## Search by meaning
 
 ```json
@@ -106,6 +122,34 @@ The result contains diversified `chunks`, `estimated_tokens`, `truncated`, and
 separator cost; it is not a tokenizer-specific count. The tool stops before adding a chunk that
 would exceed the requested budget. A zero budget yields no chunks and reports eligible context
 that could not fit. `token_budget` cannot exceed 1,000,000 and `limit` cannot exceed 1,000.
+
+For a task with at most 240 characters after trimming surrounding whitespace, Tower embeds the
+task exactly as supplied and keeps the previous single-query ranking. For a longer task with at
+least two distinct, substantive parts, Tower extracts up to eight queries in task order from its
+title, lines, and steps. It strips heading and list markers, splits long lines into sentences,
+and caps each query at 240 characters. It skips duplicates, segments shorter than 12 characters
+and segments without letters.
+It embeds those queries in one provider batch. For each indexed chunk, ranking uses its best
+similarity across the queries, then promotes chunks whose file path or code identifiers match names
+in the task. This can change the order of returned chunks for long tasks. A long task that produces
+fewer than two usable queries still uses the original text as one query.
+
+For example, a multi-step task can name both the component and the files it needs:
+
+```json
+{
+  "name": "tower_semantic_context_for_task",
+  "arguments": {
+    "task": "Trace how SemanticApplication prepares task context. Explain how it requests embeddings through EmbeddingProviderPort and reads candidates from SemanticIndexPort. Then inspect extensions/semantic_context/src/application.rs and describe how the ranked chunks are packed into the token budget.",
+    "token_budget": 1200,
+    "limit": 8
+  }
+}
+```
+
+The requested `limit` and `token_budget` still apply after ranking. The tool arguments and result
+fields have not changed; existing clients need no migration. Provider and storage failures retain
+the structured error results described in the reference.
 
 See the [MCP tool reference](/tower/reference/mcp-tools.md#semantic-context-extension-tools) for response
 shapes, filters, and error results.

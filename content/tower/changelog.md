@@ -11,6 +11,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A user-level `.towerignore` supplies ignore rules for every workspace: `$XDG_CONFIG_HOME/tower/.towerignore`, else `~/.config/tower/.towerignore`. A workspace `.towerignore` overrides those rules, including with `!` negation. When the user file exists, Tower no longer warns about a missing workspace `.towerignore`.
+- `tower_find_file` treats a query containing `*` or `?` as a glob and returns only matching paths: `*` and `?` stay within a path segment, `?` and `[...]` match one character (so `caf?.rs` finds `café.rs`), `**` crosses directories (including inside a brace alternative, so `src/{**,gen}/lib.rs` finds `src/lib.rs`), `{a,b}` alternates, and a glob or brace alternative without `/` matches the file name anywhere. An invalid or oversized glob (over 1024 bytes, over 1024 brace alternatives, braces expanding past 16K characters, or too complex to compile) is rejected as invalid arguments.
+- `tower_find_file` accepts an optional `limit` (1 to 1000) that keeps the best matches; `total` still counts every match.
+
+### Fixed
+
+- An extension that cannot get agent memory storage is no longer started only to fail with a generic `ProtocolError` and then `Quarantined`. This happens when the `agent_memory` manifest does not declare `agent_memory_storage`, when another extension declares it, or when the workspace root cannot be resolved. The daemon logs one warning naming the extension and the reason, and its tool calls return a tool error naming the extension and the reason, with structured content `extension`, `capability` and `reason` (`not_declared`, `not_permitted` or `workspace_identity_unavailable`).
+
+### Changed
+
+- The semantic catch-up no longer re-embeds files that did not change: it reuses the stored embeddings of a path when its content hash, chunking fingerprint, embedding model, dimensions and normalized provider endpoint all match, so restarting the daemon over an unchanged workspace makes no provider request. Paths that still need embeddings are sent in requests of up to `[semantic_context.embedding] batch_size` inputs instead of one request per chunk. An explicit `semantic_reindex` still recomputes everything.
+- `tower init` keeps an existing `.towerignore` instead of exiting with an error: it prints a note, still creates a missing `.tower/config.toml` and synchronizes the agent instructions, the same way it already treats an existing configuration. This revises FR-020 from #18, which made an existing ignore file stop initialization before the configuration was created, so a repository with a hand-written `.towerignore` could not get its configuration from `tower init`.
+- `tower_find_file` ranks an exact file name first (case-sensitive, then case-insensitive), then path suffixes, file-name prefixes, substrings, and fuzzy word matches; within each kind, paths sharing more query words come first. A query word no longer matches through its own short prefixes, so `RefsPushedHandler.php` no longer lists every file whose name starts with `php` or `han`. The response adds `match_kinds` (one per entry in `paths`) and `total`; scoped results carry a `match_kind`, and workspace and dependency hits are ranked together, so an exact dependency name comes before a fuzzy workspace hit.
+
+## [0.1.10] - 2026-12-14
+
+## [0.1.9] - 2026-12-14
+
+### Added
+
+- A user-level configuration is read before the workspace one: `$XDG_CONFIG_HOME/tower/config.toml`, else `~/.config/tower/config.toml`. A key set in both files keeps the workspace value, and tables merge key by key, so a default applies to every workspace until one overrides it.
+
+### Fixed
+
+- Workspace reconciliation skips files and directories deleted while it runs, instead of failing and leaving the index stale until the next attempt. Build tools that create and delete temporary files under a watched directory no longer make every catch-up fail.
+- On Linux, a burst of new or removed directories under the workspace triggers one catch-up reconciliation once the watcher goes quiet, instead of one full workspace walk per directory.
+- When the watcher falls behind a writer, it skips a file modification that a newer queued modification of the same file supersedes, instead of reading and hashing the whole file once per `write()`. A build writing large artifacts into a watched directory no longer keeps the watcher busy long after it finishes.
+- The rustfmt formatter seeded by `tower init` formats each file with the edition `cargo fmt` would use, instead of always using the 2021 edition. The edition comes from `cargo metadata`, so explicit workspace roots, target sources outside the package directory, target-specific editions and legacy `[project]` manifests are honored; without Cargo it is read from `Cargo.toml`. Formatter arguments can use the `{rust_edition}` placeholder.
+
+## [0.1.8] - 2026-12-04
+
+## [0.1.7] - 2026-12-04
+
+## [0.1.6] - 2026-12-03
+
+### Fixed
+
+- Renaming a directory containing an unreadable file now removes obsolete VFS paths and indexes its readable files, including after a daemon restart.
+
+## [0.1.5] - 2026-12-03
+
+### Fixed
+
+- AST symbol searches drop obsolete paths after file and directory renames or deletions, including paths restored from an older cache.
+- The LSP bridge delivers watched-file notifications from Tower’s workspace index. With its default watcher settings, `rust-analyzer` now uses Tower’s filtered events and avoids a second set of inotify watches on ignored directories.
+- On Linux, directories excluded by `.towerignore` no longer consume inotify watches at daemon startup or when new directories appear.
+
+## [0.1.4] - 2026-11-30
+
 ## [0.1.3] - 2026-11-26
 
 ## [0.1.2] - 2026-11-26

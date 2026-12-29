@@ -4,9 +4,86 @@ source: "docs/user-guide/configuration.md"
 aliases: ["/tower/docs/user-guide/workspace-configuration/"]
 ---
 
-Tower reads optional project settings from `<workspace>/.tower/config.toml`.
+Tower reads optional settings from a user-level file and then from
+`<workspace>/.tower/config.toml`. The workspace file overrides user defaults.
 The parser is strict: malformed TOML and unknown keys fail startup rather than being ignored.
-An absent file uses defaults.
+If neither file exists, Tower uses its built-in defaults.
+
+## Language-server lifetime
+
+To retire resident language servers after inactivity, configure an idle
+timeout in the effective configuration:
+
+```toml
+[lsp]
+idle_timeout_secs = 300
+```
+
+This timeout applies to language-server sessions, not the workspace daemon.
+An active operation keeps its server leased. Expired sessions are swept when
+the LSP pool next handles activity; expiry does not require a separate timer.
+Dead sessions are also removed on pool activity. See
+[resident language-server sessions](/tower/reference/mcp-tools.md#resident-language-server-sessions)
+for the workspace ownership rules that determine which files share a server.
+
+## User and workspace configuration
+
+The user-level ignore file uses the same config directory as `config.toml` but
+is a separate file: `$XDG_CONFIG_HOME/tower/.towerignore`, or
+`$HOME/.config/tower/.towerignore` when XDG is unset, empty, or relative. Its
+rules apply to every workspace before workspace `.towerignore` files. A
+workspace rule can override a user rule with `!` negation. See the
+[ignore reference](/tower/reference/towerignore.md) for precedence, examples,
+and malformed-file behavior. `tower init` creates the workspace ignore file
+when absent; it does not create the user-level file.
+
+Tower finds the user-level file at `$XDG_CONFIG_HOME/tower/config.toml` when
+`XDG_CONFIG_HOME` is an absolute, nonempty path. If it is unset, empty, or relative,
+Tower uses `$HOME/.config/tower/config.toml` instead. If neither location can be
+determined, Tower reads only the workspace file. A missing file at either location
+is allowed. `tower init` creates the workspace file when absent; it does not create
+the user-level file. Existing workspaces behave as before when no user-level
+file exists.
+
+Tables merge recursively by key. A workspace value replaces the same user-level
+value, including an entire array; keys present only in the user-level file remain.
+For example, with this user-level file:
+
+```toml
+[daemon]
+idle_timeout_secs = 5
+connection_timeout_secs = 99
+
+[extensions]
+disabled = ["lint", "debug"]
+```
+
+and this workspace file:
+
+```toml
+[daemon]
+connection_timeout_secs = 7
+
+[extensions]
+disabled = ["debug"]
+```
+
+the effective daemon values are `idle_timeout_secs = 5` and
+`connection_timeout_secs = 7`. Only `debug` is disabled: the workspace array
+replaces the user-level `disabled` array. The same key-by-key rule applies to
+nested tables such as `[lsp.rust]` and `[lint.rust]`, so a workspace can override
+one field while inheriting the other required fields. Restart the workspace
+daemon after changing either file to load the new settings.
+
+Each file is parsed before the merge. Malformed TOML, unknown keys, and legacy
+`[plugins]` settings fail startup even if a workspace override would replace
+them. Parse errors name the file containing the invalid setting. The merged
+configuration is then validated for constraints involving multiple settings,
+such as dependency roots and the LSP supervision margin. Errors from that
+validation can name the workspace path even when a value came from the user
+file. `agent_memory.provider.timeout_ms = null` retains its specific invalid
+timeout error in either file. Relative `[[dependencies.roots]]` paths resolve
+from the workspace root, including roots declared in the user-level file.
 
 ## Initialize without overwriting files
 
@@ -16,9 +93,17 @@ tower init
 
 Initialization creates `.tower/config.toml` and `.towerignore` only when the corresponding file
 does not already exist. It preserves existing bytes and does not create an index-completion marker
-or start formatters. If `.towerignore` already exists, initialization retains the established
-refusal to overwrite it; if only the config exists, Tower creates the missing ignore file and
-leaves the config unchanged.
+or start formatters. For each existing file, Tower prints a note and
+continues. For example, a workspace with a hand-written `.towerignore` but no configuration
+gets a new `.tower/config.toml` while keeping its ignore rules unchanged. Repeating `tower init`
+when both files already exist succeeds, reports both notes, and still synchronizes the agent
+instructions. Previously, an existing `.towerignore` stopped initialization before Tower could
+create a missing configuration or update the instructions; rerun `tower init` to finish setup.
+
+If `.towerignore` exists but is not a regular file, such as a directory, initialization fails
+with `failed to write <path>: <path> exists but is not a regular file`. In that case Tower does
+not create the configuration or synchronize instructions. Replace the non-file entry with a
+regular `.towerignore`, then rerun the command.
 
 After successful scaffolding, `tower init` also writes a Tower MCP guidance block in one instruction
 file at the resolved workspace root. It selects `AGENTS.md` if present, otherwise `CLAUDE.md` if
@@ -171,6 +256,19 @@ disabled = ["hello"]
 # Optional: request_timeout_secs = 30
 ```
 
+The workspace file can also list independently built package roots:
+
+```toml
+[extensions]
+linked = ["/absolute/path/to/weather"]
+```
+
+Use `tower extension link <package> --workspace-dir <workspace>` to validate a package and
+record its canonical path. `linked` defaults to an empty array. It is workspace-only: placing
+it in the user-level configuration fails loading, even when the workspace overrides it.
+Tower revalidates links when the daemon starts; see [Develop an external extension](/tower/user-guide/develop-external-extension.md)
+for the build, link, discovery, and error workflow.
+
 `request_timeout_secs` is optional. When omitted, Tower does not apply a finite host-side budget to
 sidecar initialization, requests, or events. When LSP is enabled and this value is present, it must
 be at least two seconds so one second remains for the host response; Tower passes the remaining budget to resident LSP
@@ -191,6 +289,24 @@ event_buffer_capacity = 1024
 ```
 
 Omitting the section or any value leaves reload unconfigured; `tower_extension_reload` returns `reload_not_configured` without starting a candidate. These values have no implicit defaults and do not inherit `request_timeout_secs`. See [Reload a running extension](/tower/user-guide/reload-running-extension.md) for the manifest opt-in and activation rules.
+
+For `tower extension watch`, the effective configuration also accepts:
+
+```toml
+[extension_watch]
+dedicated_workspace = true
+grouping_interval_ms = 200
+restart_attempt_limit = 3
+```
+
+`dedicated_workspace` defaults to `false`: a validated build is staged, but Tower does not
+automatically restart the daemon. Set it to `true` only for a workspace reserved for extension
+development. Tower still defers activation if the daemon is not ready, another client is connected,
+or a tool dispatch is active. `grouping_interval_ms` defaults to 200 and must be a positive integer.
+`restart_attempt_limit` defaults to 3 and must be an integer from 1 through 4,294,967,295; it is
+one shared budget for candidate startup and rollback recovery. Invalid values or unknown fields
+fail configuration loading. See [Watch a local extension](/tower/user-guide/watch-local-extension.md)
+for the command and recovery workflow.
 
 Semantic code retrieval is opt-in under `[semantic_context]`:
 
@@ -225,7 +341,11 @@ When enabled, omitted fields use the defaults shown. The service and model must 
 `timeout_ms` bounds each embedding call; `search_ms` bounds a complete interactive operation.
 `reindex_ms` optionally bounds a complete rebuild and startup catch-up; without it, there is no
 semantic rebuild deadline. An explicit `[extensions].request_timeout_secs` can still cap host
-supervision. Changing the model, dimensions, or chunking can require a semantic rebuild.
+supervision. `embedding.batch_size` defaults to 32 and caps the number of chunk snippets in each
+provider request during catch-up and explicit reindex. Batches can span files. Catch-up sends
+complete batches as events arrive and sends any remainder at its fence. The provider timeout applies
+to each request; the catch-up or reindex deadline still bounds the whole operation. Changing the
+model, dimensions, or chunking can require a semantic rebuild.
 
 The only supported store backend is SQLite at `.tower/semantic_context/index.sqlite3`. The optional
 `embedding.dimensions` sets a positive expected vector size; `embedding.api_key_env` names an
@@ -238,7 +358,7 @@ Host-owned formatters are configured under `[formatter.tools.<id>]`:
 
 ```toml
 [formatter.tools.rustfmt]
-argv = ["rustfmt", "--edition", "2021"]
+argv = ["rustfmt", "--edition", "{rust_edition}"]
 extensions = ["rs"]
 # Optional: timeout_secs = 30
 
@@ -252,6 +372,19 @@ Formatter modes are `filter` (the default; stdin to stdout) and `inplace` (the h
 temporary file is passed to the command). Use `{path}` where the command needs the file path.
 The generated configuration includes the standard formatter mappings; edit or remove them for a
 project's toolchain.
+
+For Rust files, `{rust_edition}` resolves to the edition of the crate or target that owns the
+source file. Tower queries `cargo metadata --no-deps --offline` using the nearest `Cargo.toml`;
+this handles inherited workspace editions, target-specific editions, legacy `[project]` manifests,
+and target sources outside their package directory. If Cargo cannot provide metadata, Tower reads
+the nearest package manifest and its inherited workspace edition. This fallback does not resolve
+target-specific editions. A file with no owning package uses edition `2015`. Tower refreshes cached
+Cargo metadata when a manifest used by that metadata changes.
+
+New configurations created by `tower init` use `{rust_edition}`. Initialization preserves an
+existing `.tower/config.toml`, so a previous `argv = ["rustfmt", "--edition", "2021"]` keeps using
+2021 until you replace `"2021"` with `"{rust_edition}"`. The placeholder is substituted in
+formatter arguments only when present; other formatter commands are unaffected.
 
 Linters are configured per language under `[lint.<language>]`. `timeout_secs` is an optional positive
 integer. When omitted, the lint command has no Tower-controlled duration limit. When present, it is

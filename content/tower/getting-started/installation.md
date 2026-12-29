@@ -27,13 +27,13 @@ The binary is installed in `$HOME/.local/bin`. Add that directory to your `PATH`
 
 ### Rust toolchain
 
-The toolchain is pinned in `rust-toolchain.toml`:
+Tower requires Rust 1.100.1 or later. The toolchain is pinned in `rust-toolchain.toml`:
 
 ```toml
 [toolchain]
-channel = "1.100.0"
-components = ["rustfmt", "clippy"]
-profile  = "minimal"
+channel = "1.100.1"
+components = ["rustfmt", "clippy", "rust-analyzer"]
+profile = "minimal"
 ```
 
 `rustup` reads this file automatically on first use and installs the exact channel and components.
@@ -74,8 +74,10 @@ The host binary produced is `target/debug/tower`; the reference extension binari
 
 ## Quality gate
 
-Run these four checks in order before every merge. The CI pipeline (`ci.yml`) executes them in exactly
-this sequence; a step must pass before the next runs. `make gate` runs the whole sequence.
+Run all four checks before every merge. CI runs them as independent jobs, so
+one check does not wait for another to pass. Run `make quality` from the Tower
+checkout to execute them locally (`make gate` was the previous target name).
+See the [development guide](/tower/development/development.md#ci-pipeline) for CI triggers and job names.
 
 ### 1. Format check
 

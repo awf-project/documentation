@@ -6,7 +6,9 @@ weight: 5
 aliases: ["/tower/docs/adr/"]
 ---
 
-This directory contains the Architecture Decision Records (ADRs) for this project.
+This section contains Tower's Architecture Decision Records (ADRs). New ADRs are
+maintained in this documentation portal; existing records retain their original
+source attribution.
 
 ## Format
 
@@ -59,11 +61,11 @@ Numbers are never reused. If a decision is reversed, the original ADR is marked 
 
 ## Creating a New ADR
 
-1. Find the next number: `ls docs/ADR/ | grep -oP '^\d+' | sort -n | tail -1` + 1
-2. Copy the template: `cp docs/ADR/.template.md docs/ADR/NNNN-short-name.md`
-3. Fill in all sections
-4. Update this index
-5. Submit for review
+1. Choose the next unused number in this index and `content/tower/adr/`.
+2. Copy `content/tower/adr/decision-template.md` to `content/tower/adr/NNNN-short-name.md`.
+3. Give the new page a `title` and stable `slug`, then fill in its sections.
+4. Link it from this index and check cross-references with `make check` at the portal root.
+5. Submit the documentation change for review and link its pull request to the Tower change.
 
 ## Pre-Merge Checklist
 

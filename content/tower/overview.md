@@ -11,6 +11,11 @@ It runs as one daemon per workspace. Each MCP session launched through Tower's s
 connects to that daemon, so multiple agents can inspect and edit the same project through the same
 persisted index.
 
+For configured language servers, Tower reuses a process across files whose
+projects belong to the same verified Cargo, Go, TypeScript, or JavaScript
+workspace. Independent projects keep separate language-server sessions. See
+[LSP session selection](/tower/reference/mcp-tools.md#resident-language-server-sessions).
+
 Architecture: **Domain-Driven Design + Hexagonal Architecture + Microkernel**.
 
 ## Why Tower
@@ -85,17 +90,29 @@ This creates or updates:
 
 | File                       | Purpose                                                                      |
 | -------------------------- | ---------------------------------------------------------------------------- |
-| `.towerignore`             | Authoritative ignore rules for the Tower index, independent of `.gitignore`. |
+| `.towerignore`             | User and workspace ignore rules for the Tower index, independent of `.gitignore`. |
 | `.tower/config.toml`       | Local Tower configuration, including formatter/linter/debug settings.        |
 | `AGENTS.md` or `CLAUDE.md` | Tower MCP guidance in the selected root instruction file. |
 
 The generated configuration uses the canonical `[extensions]` and
 `[formatter.tools.<id>]` sections. **BREAKING:** an existing `[plugins]` section now
-prevents startup and requires manual migration. `tower init` never overwrites an
-existing configuration or ignore file. It selects an existing `AGENTS.md` before `CLAUDE.md`,
+prevents startup and requires manual migration. `tower init` keeps an existing
+configuration or `.towerignore`, prints a note for each, and creates either file when missing.
+It selects an existing `AGENTS.md` before `CLAUDE.md`,
 or creates `AGENTS.md` if neither exists. Run `tower init --sync-instructions` to refresh only
 the guidance; see [Configuration](/tower/user-guide/configuration.md) for selection, recovery,
 schema, and migration steps.
+
+Tower also reads `$XDG_CONFIG_HOME/tower/config.toml`, or
+`$HOME/.config/tower/config.toml` when XDG is unavailable. These user settings
+apply across workspaces; keys in `.tower/config.toml` take precedence. Tables
+merge by key and arrays replace. See [configuration precedence](/tower/user-guide/configuration.md#user-and-workspace-configuration)
+for examples and error behavior.
+
+Tower also reads `$XDG_CONFIG_HOME/tower/.towerignore`, or
+`$HOME/.config/tower/.towerignore` when XDG is unset, empty, or relative. Its
+rules apply to every workspace before workspace and nested `.towerignore`
+rules. See [the ignore reference](/tower/reference/towerignore.md) for examples.
 
 Tower does not impose a finite duration limit on operations by default. Configure an explicit
 positive timeout when a bounded operation is required; shutdown, cancellation, crash detection,
@@ -103,8 +120,9 @@ and child-process cleanup safeguards remain bounded independently. See
 [operation timeout migration](/tower/user-guide/configuration.md#operation-timeout-migration) if
 you relied on a previous implicit limit.
 
-Secrets and generated output should be excluded in `.towerignore` before exposing a workspace to an
-agent. If `.towerignore` is missing, Tower warns and indexes all non-hidden files except `.git/`.
+Secrets and generated output should be excluded in an applicable `.towerignore`
+before exposing a workspace to an agent. If neither a user nor workspace file
+exists, Tower warns and indexes all non-hidden files except `.git/`.
 
 ### Connect an MCP Client
 
@@ -152,6 +170,15 @@ Workspace resolution is consistent across commands:
 | 2        | `TOWER_WORKSPACE=/path/to/project` |
 | 3        | current working directory          |
 
+Tower resolves the selected workspace to its canonical path when choosing the daemon socket.
+For an existing workspace, an absolute path, a relative path from the current directory, and a
+symlink to that workspace therefore reach the same daemon. For example, from `/work`,
+`--workspace-dir project` and `--workspace-dir /work/project` select the same socket;
+`--workspace-dir /tmp/project-link` does too if that path is a symlink to `/work/project`.
+This applies to `mcp`, `status`, and `shutdown`. See
+[daemon socket selection](/tower/reference/mcp-tools.md#daemon-socket-selection) for the
+runtime-directory fallback and path-resolution limit.
+
 #### Example: Codex
 
 From the root of the workspace you want Tower to index:
@@ -172,8 +199,12 @@ Start a new Codex session and use `/mcp` to verify that Tower is connected.
 changes, reconciles the eligible filesystem inventory at every daemon startup,
 and serves file/search tools from the repaired index.
 
-**`.towerignore` is the source of truth.** Tower does not inherit `.gitignore`. This keeps the agent
-visibility policy explicit and project-local.
+**`.towerignore` is the source of truth.** Tower does not inherit `.gitignore`.
+The user file supplies rules for every workspace; workspace files can override
+them, including with `!` negation. On Linux, Tower watches the workspace
+root and eligible directories individually, so ignored directory trees do not
+consume inotify watches. It updates subscriptions when directories move or
+applicable `.towerignore` rules change. See [the ignore reference](/tower/reference/towerignore.md#linux-watcher-subscriptions).
 
 **Dependency search is opt-in per query.** Configure source roots in `.tower/config.toml`, then pass
 `scope: {"workspace": true, "dependencies": true}` to `tower_find_file` or `tower_search_text`.
@@ -256,7 +287,7 @@ cargo deny check
 Or run the project wrapper:
 
 ```bash
-make gate
+make quality
 ```
 
 ## License

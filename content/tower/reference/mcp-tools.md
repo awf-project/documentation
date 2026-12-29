@@ -49,6 +49,22 @@ Priority order for workspace root resolution:
 The binary name is `tower` (from `[[bin]] name = "tower"` in
 `crates/core_engine/Cargo.toml`).
 
+### Daemon socket selection
+
+Tower canonicalizes the selected workspace path before choosing the daemon socket. When the
+canonical workspace's `.tower/daemon.sock` fits the Unix socket path limit, it uses that path.
+When it is too long and `XDG_RUNTIME_DIR` is an absolute path, it uses
+`$XDG_RUNTIME_DIR/tower/<hash>.sock`, where the hash comes from the canonical workspace path.
+Thus a short symlink to a long workspace still selects the runtime socket used by its absolute
+path. A relative workspace path selects the same socket as its absolute path. `tower mcp`,
+`tower status`, and `tower shutdown` use this selection to find the shared daemon.
+
+If the workspace cannot be canonicalized, Tower uses the path as supplied. If no absolute runtime
+directory is available, it uses the workspace-local path even when that path is long. Previously,
+short local socket paths kept their supplied spelling, so a symlink could select a different
+socket. A daemon started under such an alias by an older Tower binary may remain at that alias's
+socket until it is stopped.
+
 ---
 
 ## Session lifecycle
@@ -131,14 +147,15 @@ the `lsp` extension, `"tower_debug_launch"` from the `debug` extension, or
     "tools": [
       {
         "name": "tower_find_file",
-        "description": "Find files in the workspace whose path matches the query string.",
+        "description": "Find files by ranked text query or glob; optionally limit results.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "query": {
               "type": "string",
-              "description": "Substring or fuzzy query to match against file paths."
-            }
+              "description": "File name, path suffix, substring, fuzzy text, or a glob containing * or ?."
+            },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
           },
           "required": ["query"]
         }
@@ -350,13 +367,35 @@ files. Inspect `status` before treating the operation as complete.
 
 ### tower_find_file
 
-Find workspace files whose path matches a query string via the inverted index.
+Find indexed files by name, path suffix, substring, or fuzzy whole-word match.
+Text results rank by match kind: exact file name (case-sensitive, then case-insensitive),
+path suffix, file-name prefix, substring, then fuzzy. Within a kind, paths sharing
+more query words come first; remaining ties sort by path. A long file-name query
+no longer matches files solely through short prefixes of its words.
 
-| Field   | Type   | Required | Description                                    |
-| ------- | ------ | -------- | ---------------------------------------------- |
-| `query` | string | yes      | Substring or fuzzy query matched against paths |
+A query containing `*` or `?` is a glob and returns only matching paths. `*` and
+`?` stay within one path segment, while `**` crosses directories and can match
+zero directories in `src/**/lib.rs`. Within a glob, `?` and character classes
+such as `[ab]` match one Unicode character. Braces provide alternatives: `*.{rs,toml}` matches
+either extension, and `src/{**,generated}/lib.rs` includes `src/lib.rs`.
+Tower evaluates each expanded alternative separately. An alternative without
+`/` matches file names at any depth. One with `/` matches the relative path.
+For example, `{*.rs,docs/*.md}` finds Rust files anywhere and Markdown files
+directly under `docs/`. Surrounding whitespace and a leading `./` or `/` are
+ignored. An empty text query returns no matches.
 
-**Returns** `{"paths": [string]}`
+| Field   | Type    | Required | Description                                               |
+| ------- | ------- | -------- | --------------------------------------------------------- |
+| `query` | string  | yes      | Text query or glob when it contains `*` or `?`            |
+| `limit` | integer | no       | Return at most 1–1000 best matches; omit for all matches  |
+| `scope` | object  | no       | Select workspace and/or dependencies; see below           |
+
+Without `scope`, **returns** `{"paths": [string], "match_kinds": [string], "total": integer}`.
+`match_kinds` aligns by position with `paths`; values are `exact_name`,
+`exact_name_ignore_case`, `path_suffix`, `name_prefix`, `substring`, `fuzzy`, or `glob`.
+`total` counts matches before `limit`. Earlier responses contained only `paths`:
+clients validating the complete object must accept the two new fields. Clients
+reading `paths` can continue to do so.
 
 **Request**
 
@@ -378,13 +417,20 @@ Find workspace files whose path matches a query string via the inverted index.
 {
   "jsonrpc": "2.0",
   "result": {
-    "content": [{ "type": "text", "text": "{\"paths\":[\"src/client.rs\"]}" }]
+    "content": [{ "type": "text", "text": "{\"paths\":[\"src/client.rs\"],\"match_kinds\":[\"name_prefix\"],\"total\":1}" }]
   },
   "id": 10
 }
 ```
 
-Empty result when nothing matches: `{"paths": []}`.
+For example, `{"query":"**/RefsPushedHandler.php"}` matches
+`src/MessageHandler/RefsPushedHandler.php` as `glob` and excludes other `.php`
+files. Empty result: `{"paths": [], "match_kinds": [], "total": 0}`.
+An invalid glob (including an unclosed class), a `limit` outside 1–1000, or a
+non-integer `limit` returns `-32602 InvalidParams`. Globs over 1024 bytes,
+over 1024 brace alternatives, or over the expansion/compiled pattern budgets
+are also rejected. Existing plain-text queries remain valid; a query with `*`
+or `?` now uses glob matching rather than fuzzy matching.
 
 ---
 
@@ -449,6 +495,16 @@ InvalidParams` with a not-a-directory message. Supplying `max_depth` without
 Parallel grep across indexed workspace contents, or across an explicitly selected
 combination of workspace and configured dependency roots.
 
+Workspace search returns matching lines from valid UTF-8 files in path and
+line-number order. It skips an indexed file containing invalid UTF-8, even
+when that file contains the pattern; the remaining valid files are still
+searched. For example, if `src/a.rs` contains `needle first` and `src/b.bin` contains
+`needle` followed by an invalid UTF-8 byte, searching for `needle` returns the
+line from `src/a.rs` and no match or error for `src/b.bin`. An empty pattern
+matches every line in valid UTF-8 files. The public tool has no `limit`
+argument; the result cap used by internal search callers does not change this
+request or response format.
+
 | Field     | Type   | Required | Description                                                              |
 | --------- | ------ | -------- | ------------------------------------------------------------------------ |
 | `pattern` | string | yes      | Text pattern searched across selected indexed files                      |
@@ -480,9 +536,12 @@ per-root `issues`. A report can contain issues while the search still succeeds.
 }
 ```
 
-`tower_find_file` accepts the same optional `scope` object. Without it, it returns
-the legacy `{"paths": [...]}` payload. With it, it returns
-`{"results": [{"locator", "path", "origin", "root_id"?}], "dependency_report": ...}`.
+`tower_find_file` accepts the same optional `scope` object and the `limit` above.
+Without `scope`, it returns `paths`, aligned `match_kinds`, and `total`. With
+`scope`, it returns
+`{"results": [{"locator", "path", "origin", "root_id"?, "match_kind"}], "total": integer, "dependency_report": ...}`.
+Workspace and dependency hits share one ranking; an exact dependency match can
+precede a fuzzy workspace match, even with `limit: 1`.
 See [the dependency-search how-to](/tower/user-guide/dependency-search.md) for complete
 configuration and locator examples.
 
@@ -1018,6 +1077,74 @@ and fall back to the structural `tower_ast_*` tools.
 Positions use **zero-based** `line` and `character`, where `character` is a
 **UTF-16 code-unit** column (LSP convention).
 
+### Resident language-server sessions
+
+An LSP query starts a configured server on demand. Tower selects a resident
+session by language and verified project root. For example, put this in the
+root `Cargo.toml`:
+
+```toml
+[workspace]
+members = ["crates/alpha", "crates/beta"]
+```
+
+With a `Cargo.toml` in each member, Rust queries in either member reuse one
+server rooted at that workspace. A standalone crate with its own `Cargo.toml`
+keeps a separate session. Previously, Tower selected the nearest manifest directory, so each
+member could start its own server. No Tower configuration migration is needed;
+check the project workspace declarations if a member is expected to share a
+server.
+
+Rust ownership uses Cargo workspace `members` and `exclude`; Go uses explicit
+`go.work` `use` entries; TypeScript and JavaScript use `tsconfig.json`
+`references` or `package.json` `workspaces`. Tower only adopts an ancestor when
+its declaration validly includes the local project. Invalid, non-owning, or
+escaping declarations do not merge independent projects. A nested Cargo
+workspace remains a boundary. Files without a recognized project marker use
+the Tower workspace root.
+
+When `[lsp].idle_timeout_secs` is configured, an idle session is removed after
+that interval on subsequent pool activity; an active request keeps its session
+leased until it finishes. Dead sessions are removed on pool activity even
+without an idle timeout. A later query can start a new server. Indexing and
+deleting unopened files, watched-file notifications, and document close events
+do not start a server. On Unix, Tower stops a retired server and its descendant
+processes with bounded graceful shutdown followed by forced termination. See
+[configuration](/tower/user-guide/configuration.md#language-server-lifetime).
+
+The LSP bridge accepts dynamic `workspace/didChangeWatchedFiles`
+registrations from a language server. Tower matches each registration's glob
+and create/change/delete kinds against indexed workspace events, then sends
+matching notifications to sessions that are already running. A registration
+does not start a language server or add a filesystem watcher. For example,
+after a Rust source query starts `rust-analyzer`, a registered `**/Cargo.toml`
+watch can receive a change to `Cargo.toml` even though the manifest is not a
+Rust source document. The bridge seeds file membership from the initial index
+snapshot, so a later edit to an existing file is reported as a change. See
+[the watcher architecture](/tower/development/architecture.md#data-flow).
+Previously, Tower acknowledged dynamic registrations without applying them.
+It now rejects malformed registration options, globs, or relative-pattern file
+URIs with JSON-RPC `-32602`; a rejected batch leaves existing registrations in
+place. Unregistering a registration ID stops its notifications. No new Tower
+configuration key or MCP tool is required.
+
+If a write to the language server fails with a broken pipe, Tower waits up to
+500 ms for the reader to classify the server's exit. The wait ends at the
+operation deadline if that comes first. Tower then returns the reader's exit
+outcome when available, a timeout if the deadline has passed, or a transport
+error if the reader has not reported an exit. Previously, a server exit could
+surface as a transport error when the write failed before the reader observed
+it. Other write errors do not incur this wait.
+
+This also applies to the final `initialized` notification in the LSP handshake.
+If that write fails, Tower reports `server_crashed` when the reader observes the
+server exit, `server_timeout` when the shared operation deadline expires (or the
+write itself times out), and `server_transport_error` when the reader remains
+active after the broken-pipe grace period. Earlier versions could report a
+transport error for a server that crashed during this final write. No client
+request or configuration change is needed; handle these as distinct runtime
+outcomes when retrying or diagnosing a failed LSP query.
+
 ### tower_lsp_diagnostics
 
 Run the configured language server over a file's current content and return
@@ -1058,9 +1185,17 @@ Expiration returns the structured runtime outcome `server_timeout` without termi
 quarantining the sidecar. A subsequent call can reuse the resident session. The host-derived budget
 is described in [workspace configuration](/tower/user-guide/configuration.md).
 
+If server initialization fails, `tower_lsp_diagnostics` returns a tool result with
+`isError: true`, an empty `diagnostics` array, and `structuredContent.outcome`.
+The outcome has `status: "error"`, `phase: "runtime"`, and one of the
+`server_crashed`, `server_timeout`, or `server_transport_error` codes described
+above. For a deadline expiry, `outcome.timeout` identifies the `diagnostics`
+operation, the `lsp` layer, and the budget in milliseconds. The MCP connection
+and LSP sidecar remain available after these language-server failures.
+
 ### tower_lsp_definition
 
-Resolve the definition sites of the symbol at a position. Returned paths are relative to the Tower workspace. Navigation applies the workspace and nested `.towerignore` rules at each result path. If these rules cannot be read or parsed, navigation returns the structured error `workspace_policy_error`.
+Resolve the definition sites of the symbol at a position. Returned paths are relative to the Tower workspace. The LSP sidecar checks workspace-root and nested `.towerignore` files at each result path. It does not read the user-level ignore file for this check. If these rules cannot be read or parsed, navigation returns the structured error `workspace_policy_error`.
 
 | Field       | Type    | Required | Description                         |
 | ----------- | ------- | -------- | ----------------------------------- |
@@ -2045,6 +2180,9 @@ The first-party `agent_memory` sidecar contributes seven tools. Install it with 
 to expose them through `tools/list`. Storage is project scoped and host owned under
 `.tower/agent_memory/`; baseline lexical search works without a provider. See the
 [agent memory guide](/tower/user-guide/agent-memory.md) for a compact-search-then-batched-get workflow.
+If Tower withholds host-owned storage, the tools remain listed but calls return `result.isError: true`.
+Read `extension`, `capability`, and `reason` from `result.structuredContent`. See
+[agent memory storage denial](/tower/reference/extensions.md#agent-memory-storage-denial).
 
 | Tool                            | Required arguments                           | Optional arguments | Successful payload                               |
 | ------------------------------- | -------------------------------------------- | ------------------ | ------------------------------------------------ |
@@ -2110,6 +2248,17 @@ arguments, invalid paths, and out-of-range values return `InvalidParams`. Filter
 defaults `lexical_rerank` to `false`. A search hit or context chunk has `path`, UTF-8 byte offsets
 `start_byte` and `end_byte`, `score`, `language`, `snippet`, and `reason`. A related-file entry has
 `path`, `score`, and `reason`.
+
+`tower_semantic_context_for_task` keeps tasks of at most 240 characters after trimming surrounding
+whitespace as one unchanged embedding query. Longer tasks with at least two usable parts produce
+at most eight queries, embedded in one provider batch. Each chunk's highest similarity across
+those queries is blended with a match score for paths and code identifiers named in the task
+(80% similarity, 20% identifier match). This
+ranking runs before the existing `limit` and token-budget packing. If splitting yields fewer than
+two usable parts, Tower embeds the full task as one query. Long-task results may therefore rank
+differently from earlier versions; the request and response contracts are unchanged. See
+[assemble task context](/tower/user-guide/semantic-retrieval.md#assemble-task-context) for an
+example.
 
 Operational failures are structured tool payloads. `status: "reindex_required"` with a `reason`
 such as `incompatible_index` asks the caller to run `tower_semantic_reindex`. Provider or storage
@@ -2334,9 +2483,10 @@ the target language returns `{"matches": []}` (not an error), preserving the
 Search the **cross-file** in-memory symbol index for symbols matching a name and
 optional kind. Unlike `tower_ast_find_symbols` (which parses one named file), this
 queries the workspace-wide index that the `ast` extension builds incrementally as
-files are indexed (index-as-you-go) and keeps current via `fileIndexed` /
-`fileChanged` events. Returns matches across **all** indexed files, each with its
-`path`.
+files are indexed (index-as-you-go) and keeps current via `fileIndexed`,
+`fileChanged`, and `fileDeleted` events. Deletion evicts the old path without
+reading it, so a file or directory rename no longer leaves symbols under the
+previous path. Returns matches across **all** indexed files, each with its `path`.
 
 MCP name: `"tower_ast_search_symbols"`
 
@@ -2367,7 +2517,11 @@ MCP name: `"tower_ast_search_symbols"`
 
 Because the index is built as files are read, results reflect only files that have
 been visited (or indexed via `tower_ast_reindex`). Use `tower_ast_reindex` to force
-a full cold build.
+a full cold build. On daemon startup, the AST extension restores its saved index,
+then removes cached paths absent from the initial indexed-file replay. This
+also clears stale results saved before deletion handling was available. A later
+create or change event can index the same path again, even if its content is
+identical to the deleted file. No new tool argument or configuration is required.
 
 ---
 
