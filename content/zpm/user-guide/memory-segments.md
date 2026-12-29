@@ -152,6 +152,10 @@ zpm query-logic --goal "feature_auth:task_done(X)"
 
 This resolves against the `feature_auth` module regardless of which memory is the current default target. Both memories must be mounted.
 
+## Rename a predicate across memories
+
+By default, `rename_predicate` changes the selected memory and warns about qualified references in other mounted memories. To preview changes across writable memories, set both `propagate_cross_memory_refs` and `dry_run` to `true`. Review `cross_memory_impact.skipped_readonly` for references that will keep the old name. See [Rename Predicates Safely](/zpm/user-guide/rename-predicate.md#rename-across-memories) for the CLI commands and recovery behavior.
+
 ## Clear Facts from a Specific Memory
 
 The `clear_context` tool respects the `--memory` flag to target a specific segment:

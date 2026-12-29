@@ -19,3 +19,7 @@ style = "github-dark"
 [markup.tableOfContents]
 startLevel = 2
 endLevel = 3
+
+# Pin imported docs/ sources when a product retires its documentation tree.
+[params.archivedDocsRefs]
+zpm = "f5187f5cf5a10c79f943068d82cc2f4d6a38e3da"

@@ -259,6 +259,7 @@ execution error instead of being silently presented as an empty knowledge base.
 
 | Tool | Purpose | When to Use |
 |------|---------|------------|
+| `check_kb_initialized` | Knowledge-base counts and project artifact names with an initialization recommendation | Choosing how to start adding knowledge to a project |
 | `get_kb_overview` | Comprehensive snapshot with samples and assumptions | First diagnostic step; checking KB health and persistence |
 | `get_knowledge_schema` | Predicate names, arities, and types only | Lightweight schema inspection; building query templates |
 | `query_logic` | Execute specific Prolog goals | Finding facts matching a pattern; testing rules |

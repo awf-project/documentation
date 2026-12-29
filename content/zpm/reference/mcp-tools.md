@@ -72,7 +72,7 @@ Most knowledge and reasoning tools accept an optional `memory` parameter that ta
 
 Mutation tools (`remember_fact`, `define_rule`, `forget_fact`, etc.) return an error if the target memory is mounted read-only. The following tools support the `memory` parameter: `remember_fact`, `upsert_fact`, `assume_fact`, `forget_fact`, `update_fact`, `rename_predicate`, `query_logic`, `define_rule`, `explain_why`, `trace_dependency`, `retract_assumption`, `retract_assumptions`, `list_assumptions`, `get_belief_status`, `get_justification`, `verify_consistency`, `clear_context`, `get_knowledge_schema`, `find_predicate_references`, `save_snapshot`, `restore_snapshot`, `list_snapshots`.
 
-Excluded tools: `echo` (no knowledge base interaction), `get_persistence_status` (reports global persistence layer status), and `get_kb_overview` (pending memory-aware inventory exception: its output combines selected-memory and global information, so the scope of a `memory` selector needs a separate decision).
+Excluded tools: `echo` (no knowledge base interaction), `get_persistence_status` (reports global persistence layer status), `get_kb_overview` (pending memory-aware inventory exception: its output combines selected-memory and global information, so the scope of a `memory` selector needs a separate decision), and `check_kb_initialized` (reports state from the active knowledge base alongside artifacts from a selected directory).
 
 Each tool in the supported list advertises `memory` as an optional JSON Schema
 string in `tools/list`. The `query_logic`, `explain_why`, `trace_dependency`,
@@ -962,33 +962,113 @@ If the `arity` argument is negative or not an integer:
 
 **Name:** `rename_predicate`
 
-**Description:** Atomically rename a Prolog functor across all facts, rules, TMS justifications, and optionally cross-memory references in the knowledge base. A dry-run mode previews changes without mutation. Protects against self-renames, name collisions, ambiguous arities, and built-in functor corruption.
+Atomically rename a predicate in one memory's facts, rule heads and bodies, and TMS justifications. Optionally propagate qualified calls to other writable mounted memories. See [Rename Predicates Safely](/zpm/user-guide/rename-predicate.md) for a workflow.
+
+**Annotations:** Read-only: ✗; idempotent: ✗; destructive: ✓.
+
+### Input
+
+```json
+{"old_functor":"task_status","new_functor":"feature_status","arity":2,"memory":"default","dry_run":true,"propagate_cross_memory_refs":false}
+```
+
+| Argument | Type | Default | Description |
+| --- | --- | --- | --- |
+| `old_functor` | string, required | — | Source name matching `[a-z][A-Za-z0-9_]*` |
+| `new_functor` | string, required | — | Name matching `[a-z][A-Za-z0-9_]*` without clauses at the selected arity in the target memory |
+| `arity` | nonnegative integer | Inferred if unique | Select an arity; omission fails when the source has multiple arities |
+| `memory` | string | `default` | Mounted target memory |
+| `dry_run` | boolean | `false` | Report the plan without mutation |
+| `propagate_cross_memory_refs` | boolean | `false` | Rewrite qualified references in other writable, mounted memories |
+
+MCP clients should send JSON booleans. The CLI accepts the exact strings `true` and `false` for its boolean flags. Other values return `InvalidArguments`. CLI flags use kebab case:
+
+```bash
+zpm rename-predicate --old-functor task_status --new-functor feature_status --arity 2 --dry-run true
+zpm rename-predicate --old-functor task_status --new-functor feature_status --arity 2 --propagate-cross-memory-refs true
+```
+
+### Result
+
+The MCP text result contains a JSON object. A preview and a successful apply have the same planned counts and fields. For example, a rename of one fact and one dependent rule body can report:
+
+```json
+{
+  "old_functor": "task_status",
+  "new_functor": "feature_status",
+  "memory": "default",
+  "arity": 2,
+  "dry_run": true,
+  "renamed_facts": 1,
+  "renamed_rule_heads": 0,
+  "rewritten_rule_bodies_count": 1,
+  "preserved_assumption_names": [],
+  "diff": [
+    {"kind":"fact","owner_memory":"default","before":"task_status(f024, done)","after":"feature_status(f024, done)","reference_count":1},
+    {"kind":"rule_body","owner_memory":"default","before":"completed(_V0) :- task_status(_V0, done)","after":"completed(_V0) :- feature_status(_V0, done)","reference_count":1}
+  ],
+  "cross_memory_impact": {"rewritten": [], "skipped_readonly": []},
+  "warnings": [],
+  "renamed_rules": 0,
+  "preserved_assumptions": 0,
+  "rewritten_rule_bodies": [{"head":"completed(_V0)","old_body":"task_status(_V0, done)","new_body":"feature_status(_V0, done)"}],
+  "affected_rule_ids": ["completed(_V0)"],
+  "skipped_readonly": []
+}
+```
+
+The `diff` array contains entries of kind `fact`, `rule_head`, `rule_body`, `assumption_justification`, or `qualified_reference`. Each includes the owning memory, before and after terms, and number of matched references. `renamed_rule_heads` and `renamed_rules` count rewritten rule heads. `rewritten_rule_bodies_count` is numeric; `rewritten_rule_bodies` is an array of body projections. `preserved_assumption_names` lists unchanged assumption identifiers; `preserved_assumptions` is its count. `affected_rule_ids` lists affected rule heads.
+
+`cross_memory_impact.rewritten[]` has `memory`, `reference_count`, and `rewritten_rule_count`. When propagation is off, qualified calls in other memories stay unchanged and appear in top-level `warnings[]`, with `memory`, `reference_count` (also `refs`), and reason `cross-memory propagation disabled`. When propagation is on, read-only memories remain unchanged and appear in `cross_memory_impact.skipped_readonly[]` and top-level `skipped_readonly[]`, with reason `memory is read-only`. These arrays are empty when there is no corresponding impact.
+
+A missing source returns success with zero counts and an empty `diff`. With no pending recovery, a preview does not modify knowledge or the journal. Applying a rename coordinates all writable participants as one durable transaction; a failed write rolls back the participants. Recovery runs on startup, and a server with stale state refreshes mounted memories before planning.
+
+### Errors
+
+| Condition | Result text |
+| --- | --- |
+| Multiple source arities without `arity` | `old_functor exists at multiple arities: [1, 2]; specify arity explicitly` (arities vary) |
+| Destination already has clauses | `new_functor already has clauses in target memory: rename would cause collision` |
+| Target memory is not mounted | `Memory not mounted: <name>` |
+| Apply targets a read-only memory | `Memory is read-only` (preview is allowed) |
+| Old and new names match | `old_functor and new_functor are identical: self-rename is a no-op` |
+| Protected ISO operator is source or target | `old_functor is an ISO standard operator and cannot be renamed` or corresponding `new_functor` error |
+| A participant is unavailable during recovery | `Atomic rename recovery pending: memory=<name>; state=<state>` |
+| Missing or invalid argument | `InvalidArguments` |
+
+A coordinator, recovery, refresh, or planning failure returns `ExecutionFailed`. Retry after addressing the persistence or memory problem; do not assume a failed response applied the rename.
+
+## Check KB Initialized Tool
+
+**Name:** `check_kb_initialized`
+
+**Description:** Diagnose whether the active knowledge base contains facts or assumptions and identify project artifacts that can guide initialization. This tool is read-only and does not import artifacts or run `zpm init`.
 
 **Annotations:**
-- Read-only: ✗
-- Idempotent: ✗
-- Non-destructive: ✗
+- Read-only: ✓
+- Idempotent: ✓
+- Non-destructive: ✓
 
 ### Request
 
 ```json
 {
   "jsonrpc": "2.0",
-  "id": 10,
+  "id": 29,
   "method": "tools/call",
   "params": {
-    "name": "rename_predicate",
-    "arguments": {
-      "old_functor": "task_status",
-      "new_functor": "feature_status",
-      "arity": 2,
-      "memory": "default",
-      "dry_run": false,
-      "propagate_cross_memory_refs": false
-    }
+    "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": {"name": "example", "version": "1.0"},
+      "io.modelcontextprotocol/clientCapabilities": {}
+    },
+    "name": "check_kb_initialized",
+    "arguments": {"project_root": "/path/to/project"}
   }
 }
 ```
+
+`project_root` is an optional, nonempty string naming a directory. Omit `arguments` or pass `{}` to scan the server process's current working directory. It selects only the artifact scan root: knowledge-base state comes from the active ZPM engine, not from a knowledge base at `project_root`. The tool has no `memory` argument.
 
 ### Input Schema
 
@@ -996,280 +1076,53 @@ If the `arity` argument is negative or not an integer:
 {
   "type": "object",
   "properties": {
-    "old_functor": {
+    "project_root": {
       "type": "string",
-      "description": "The current functor name to rename (must be a valid Prolog atom)"
-    },
-    "new_functor": {
-      "type": "string",
-      "description": "The new functor name (must be a valid Prolog atom and not already exist with the same arity)"
-    },
-    "arity": {
-      "type": "integer",
-      "description": "The arity of the functor to rename (required if multiple arities exist). If omitted and only one arity exists, that arity is used. If omitted and multiple arities exist, returns an error listing detected arities."
-    },
-    "memory": {
-      "type": "string",
-      "description": "The target memory segment (default: 'default'). Must be writable (not mounted read-only)."
-    },
-    "dry_run": {
-      "type": "boolean",
-      "description": "Preview mode: returns the full impact report without mutating the KB (default: false)"
-    },
-    "propagate_cross_memory_refs": {
-      "type": "boolean",
-      "description": "When true, rewrite qualified references (e.g., 'segment:old_functor/N') in all writable mounted memories (default: false). Cross-memory impact is always reported regardless of this flag."
+      "description": "Optional project root to inspect"
     }
   },
-  "required": ["old_functor", "new_functor"]
+  "required": []
 }
 ```
 
-### Response (Success)
+### Response
+
+The result contains one text block whose text is a JSON object with `kb_state`, `detected_artifacts`, and `recommendation`. For an empty knowledge base and a selected directory containing only `README.md`, the text parses as:
 
 ```json
 {
-  "jsonrpc": "2.0",
-  "id": 10,
-  "result": {
-    "content": [
-      {
-        "type": "text",
-        "text": "{\"renamed_facts\": 2, \"rewritten_rule_bodies\": 1, \"affected_rule_ids\": [\"active_work(X)\"], \"cross_memory_impact\": {\"rewritten\": [], \"warnings\": [], \"skipped_readonly\": []}, \"is_error\": false}"
-      }
-    ]
-  }
-}
-```
-
-### Response Fields
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `renamed_facts` | number | Count of facts renamed from `old_functor/arity` to `new_functor/arity` |
-| `rewritten_rule_bodies` | number | Count of rule bodies that mentioned the old functor and were rewritten |
-| `affected_rule_ids` | array | List of rule head identifiers (as strings) that were rewritten, e.g., `["active_work(X)", "completed(X)"]` |
-| `cross_memory_impact` | object | Summary of the rename's impact across all mounted memories |
-| `cross_memory_impact.rewritten` | array | Memories where qualified refs were updated (only populated when `propagate_cross_memory_refs=true`) |
-| `cross_memory_impact.rewritten[].memory` | string | Name of the rewritten memory segment |
-| `cross_memory_impact.rewritten[].rules_updated` | number | Count of rules updated in this memory |
-| `cross_memory_impact.warnings` | array | Writable memories with qualified refs that were NOT modified (only populated when `propagate_cross_memory_refs=false`) |
-| `cross_memory_impact.warnings[].memory` | string | Name of the memory containing unmodified refs |
-| `cross_memory_impact.warnings[].refs` | number | Count of unmodified qualified refs in this memory |
-| `cross_memory_impact.warnings[].reason` | string | Always `"propagate_cross_memory_refs=false"` |
-| `cross_memory_impact.skipped_readonly` | array | Read-only memories with qualified refs (always present, never modified) |
-| `cross_memory_impact.skipped_readonly[].memory` | string | Name of the read-only memory |
-| `cross_memory_impact.skipped_readonly[].refs` | number | Count of qualified refs in this memory |
-| `cross_memory_impact.skipped_readonly[].reason` | string | Always `"read-only"` |
-| `is_error` | boolean | False on success; if true, refer to response text for error message (string) |
-
-### Dry Run Example
-
-```bash
-zpm rename-predicate --old_functor task_status --new_functor feature_status --arity 2 --dry_run true
-```
-
-Returns the same response shape as a real run (counts, affected rules, cross-memory impact) **without modifying the KB**. Verification: a subsequent `query_logic` for the old functor still returns results.
-
-### Cross-Memory Impact Example
-
-When `propagate_cross_memory_refs=true` and multiple memories reference the renamed functor:
-
-```json
-{
-  "renamed_facts": 5,
-  "rewritten_rule_bodies": 3,
-  "affected_rule_ids": ["process_work(X)", "check_status(Y)"],
-  "cross_memory_impact": {
-    "rewritten": [
-      {
-        "memory": "audit",
-        "rules_updated": 1
-      },
-      {
-        "memory": "reporting",
-        "rules_updated": 2
-      }
-    ],
-    "warnings": [],
-    "skipped_readonly": [
-      {
-        "memory": "archive",
-        "refs": 3,
-        "reason": "read-only"
-      }
-    ]
+  "kb_state": {
+    "empty": true,
+    "predicates_count": 0,
+    "facts_count": 0,
+    "assumptions_count": 0,
+    "last_snapshot": null,
+    "last_snapshot_at": null
   },
-  "is_error": false
+  "detected_artifacts": {
+    "adrs": [],
+    "agent_instructions": [],
+    "readme": ["README.md"],
+    "manifests": [],
+    "ci": []
+  },
+  "recommendation": "brownfield_init_recommended"
 }
 ```
 
-### Usage Examples
+`predicates_count` counts discovered user predicates; `facts_count` sums their fact clauses, excluding rules. `assumptions_count` counts distinct active assumption names. `empty` is true when both `facts_count` and `assumptions_count` are zero, even if rules or snapshots exist. `last_snapshot` is the name of the lexicographically last snapshot without its `.pl` suffix; `last_snapshot_at` is its ISO 8601 UTC timestamp, taken from the snapshot header when valid or otherwise from the file modification time. Both are `null` when there is no snapshot.
 
-#### Basic Single-Memory Rename
+| Artifact field | Recognized files |
+|----------------|------------------|
+| `adrs` | `.md` files directly in `docs/ADR/` |
+| `agent_instructions` | `AGENTS.md`, `CLAUDE.md`, or `GEMINI.md` at the root or up to three directory levels below it |
+| `readme` | Root files whose names begin with `README` |
+| `manifests` | Root `build.zig`, `build.zig.zon`, `package.json`, `Cargo.toml`, `composer.json`, `go.mod`, or `pyproject.toml` |
+| `ci` | Root `.gitlab-ci.yml` or `.yml`/`.yaml` files directly in `.github/workflows/` |
 
-```bash
-# Rename task_status/2 to feature_status/2 in the default memory
-zpm rename-predicate \
-  --old_functor task_status \
-  --new_functor feature_status \
-  --arity 2
-```
+Each category is a sorted array of project-relative paths. The scanner reads names and metadata only and does not follow directory symlinks. `kb_populated_no_action` takes precedence when the active knowledge base has facts or assumptions. Otherwise, any recognized artifact yields `brownfield_init_recommended`; no recognized artifacts yields `greenfield_ready`. An unrecognized file alone does not affect the recommendation.
 
-#### Dry Run Before Applying
-
-```bash
-# Preview the impact without modifying anything
-zpm rename-predicate \
-  --old_functor task_status \
-  --new_functor feature_status \
-  --arity 2 \
-  --dry_run true
-```
-
-#### Rename in a Specific Memory
-
-```bash
-# Rename within the 'audit_log' memory segment
-zpm rename-predicate \
-  --memory audit_log \
-  --old_functor check_result \
-  --new_functor test_result \
-  --arity 2
-```
-
-#### Cross-Memory Propagation
-
-```bash
-# Rename and rewrite qualified refs in all writable mounted memories
-zpm rename-predicate \
-  --old_functor task_status \
-  --new_functor feature_status \
-  --arity 2 \
-  --propagate_cross_memory_refs true
-```
-
-### Response (Error)
-
-#### Ambiguous Arity (Multiple Arities Exist)
-
-If `old_functor` exists with multiple arities and `arity` is not provided:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 10,
-  "result": {
-    "content": [
-      {
-        "type": "text",
-        "text": "Ambiguous arity for task_status; detected arities: 1, 2. Specify arity parameter.",
-        "isError": true
-      }
-    ]
-  }
-}
-```
-
-#### Name Collision (Target Name Already Exists)
-
-If `new_functor/arity` already exists:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 10,
-  "result": {
-    "content": [
-      {
-        "type": "text",
-        "text": "Cannot rename: feature_status/2 already exists in memory 'default'",
-        "isError": true
-      }
-    ]
-  }
-}
-```
-
-#### Read-Only Memory
-
-If the target memory is mounted read-only:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 10,
-  "result": {
-    "content": [
-      {
-        "type": "text",
-        "text": "Cannot rename in read-only memory: archive",
-        "isError": true
-      }
-    ]
-  }
-}
-```
-
-#### Built-In Operator (Blacklisted Functor)
-
-If attempting to rename a protected ISO Prolog operator:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 10,
-  "result": {
-    "content": [
-      {
-        "type": "text",
-        "text": "Cannot rename ISO operator: =/2",
-        "isError": true
-      }
-    ]
-  }
-}
-```
-
-#### Invalid Arguments
-
-If required arguments are missing or invalid:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 10,
-  "result": {
-    "content": [
-      {
-        "type": "text",
-        "text": "InvalidArguments",
-        "isError": true
-      }
-    ]
-  }
-}
-```
-
-### Guarantees
-
-- **Atomicity**: All-or-nothing at the per-memory level. If any write fails, the engine state and WAL are rolled back for that memory.
-- **TMS Preservation**: Assumption identifiers remain unchanged; justifications referencing the old functor are automatically updated to the new functor.
-- **Collision Detection**: Rejects renames where the target name already exists (no silent merges).
-- **Dry Run Byte-Identity**: When `dry_run=true`, the KB and WAL file remain byte-identical before and after the call.
-- **Cross-Memory Reporting**: Impact across all mounted memories is always computed and reported, even when `propagate_cross_memory_refs=false`.
-
-### Blacklisted Operators (Cannot be Renamed)
-
-The following ISO Prolog operators cannot be renamed, whether as `old_functor` or `new_functor`:
-`=/2`, `,/2`, `;/2`, `is/2`, `->/2`, `\=/2`, `==/2`, `\==/2`, `=../2`, `@</2`, `@>/2`, `@=</2`, `@>=/2`, `</2`, `>/2`, `=</2`, `>=/2`, `+/2`, `-/2`, `*/2`, `//2`, `:-/2`, `:-/1`, `\+/1`, `!/0`
-
-### See Also
-
-- [Rename Predicates Safely](/zpm/user-guide/rename-predicate.md) — How-to guide with workflow examples
-- [Find Predicate References Tool](#find-predicate-references-tool) — Locate all usage sites before renaming
-- [Get Knowledge Schema Tool](#get-knowledge-schema-tool) — Explore all predicates in the knowledge base
-- [Truth Maintenance System](/zpm/user-guide/truth-maintenance.md) — Understand how assumptions are updated
+Malformed arguments, an empty or non-string `project_root`, and a missing, inaccessible, or non-directory root return `InvalidArguments`. Engine, assumption, snapshot, or directory-scan failures return `ExecutionFailed`; allocation failures return `OutOfMemory`. These failures do not produce a partial diagnostic. See [Project Initialization](/zpm/user-guide/project-init.md#check-before-adding-knowledge) for the CLI workflow.
 
 ## Get KB Overview Tool
 
