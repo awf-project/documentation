@@ -48,7 +48,7 @@ golangci-lint run  # Direct invocation
 GitHub Actions runs quality checks on every push via `.github/workflows/quality.yml`:
 
 **Quality Gates**:
-1. **Format check** - `make fmt` must leave no changes (gofumpt)
+1. **Formatting** - Run `make format` before committing (gofumpt and goimports via `golangci-lint fmt`)
 2. **Vet** - `go vet ./...` must pass
 3. **Lint** - `make lint` must pass (all 17 linters via golangci-lint)
 4. **Architecture lint** - `make lint-arch` must pass (go-arch-lint) ← **C051**
@@ -68,9 +68,10 @@ CI fails if any gate fails, blocking merge. Architecture linting now catches dep
 | `make lint` | Run golangci-lint with all 17 linters | Before committing |
 | `make lint-arch` | Check architecture constraints with go-arch-lint | Before committing |
 | `make lint-arch-map` | Show component-to-package mapping | Debugging architecture issues |
-| `make fmt` | Format code with gofumpt | Before committing |
+| `make format` | Format code with `golangci-lint fmt` (gofumpt and goimports) | Before committing |
 | `make vet` | Run go vet static analysis | Before committing |
-| `make quality` | Run lint + fmt + vet + lint-arch + test | Final check before PR |
+| `make quality` | Run lint, format, vet, architecture checks, and default tests | Final check before PR |
+| `make help` | List targets by group with their descriptions | Find available commands |
 | `make fix` | Auto-fix linter issues | After running `make lint` |
 
 **Typical Workflow**:
@@ -79,7 +80,7 @@ CI fails if any gate fails, blocking merge. Architecture linting now catches dep
 vim internal/domain/workflow/workflow.go
 
 # 2. Format code
-make fmt
+make format
 
 # 3. Check for issues
 make lint
@@ -90,7 +91,7 @@ make fix
 # 5. Check architecture constraints
 make lint-arch
 
-# 6. Run all quality checks (lint + fmt + vet + lint-arch + test)
+# 6. Run all quality checks (lint + format + vet + lint-arch + test)
 make quality
 
 # 7. Commit if all checks pass
@@ -278,7 +279,7 @@ import "github.com/spf13/cobra"  // ❌ Domain depends on CLI framework
 - Component-to-package mapping verification
 - Multi-layer dependency rules (domain, application, infrastructure, interfaces)
 - Vendor dependency whitelisting per component
-- Customizable depth scanning with deepScan mode
+- Repository-root scanning of internal packages and official plugin source
 
 **Usage**:
 ```bash
@@ -301,10 +302,10 @@ application:
 The application layer can depend on domain components and stdlib only — no infrastructure or third-party vendor libraries.
 
 **Configuration**: `.go-arch-lint.yml` at project root defines:
-- 18 components across 4 layers (4 domain, 1 app, 11 infra, 2 interfaces)
+- Explicit components for `plugins/github`, `plugins/http`, `plugins/notify`, `plugins/notifier`, and `plugins/notifier/contract` alongside internal packages
 - Dependency rules for each component
 - Vendor allowlist
-- Exclusions for test files
+- Exclusions for test files and non-component roots such as `cmd`, `examples`, `pkg`, and `tests`
 
 **Benefits over depguard**:
 - Full dependency graph validation (not just domain layer)
@@ -337,7 +338,7 @@ import (
 )
 ```
 
-**Configuration**: Runs automatically via `make fmt`. No manual configuration needed.
+**Configuration**: Runs automatically via `make format`. No manual configuration needed.
 
 #### gocognit - Cognitive Complexity
 **Purpose**: Measures how difficult a function is to understand (nesting, conditionals, loops).
@@ -776,7 +777,7 @@ For documentation depth guidelines, see [Package Documentation Guide](/cli/refer
 Before committing, run:
 
 ```bash
-make quality  # Runs lint + fmt + vet + test
+make quality  # Runs lint, format, vet, architecture checks, and default tests
 ```
 
 If `make lint` reports issues:
@@ -822,7 +823,7 @@ GitHub Actions runs quality checks via two workflows:
 Always run formatter before linting:
 
 ```bash
-make fmt   # Format with gofumpt
+make format  # Format with gofumpt and goimports via golangci-lint
 make lint  # Check for issues
 ```
 

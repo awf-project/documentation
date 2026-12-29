@@ -129,6 +129,39 @@ process_file:
   on_success: process_files
 ```
 
+### Plugin Operations in Loop Bodies
+
+An `operation` step listed in `body` runs through the same plugin operation dispatcher as a top-level step. Its inputs can use the current loop context. For example, this workflow makes one request for each item:
+
+```yaml
+name: fetch-items
+version: "1.0.0"
+
+states:
+  initial: fetch_all
+
+  fetch_all:
+    type: for_each
+    items: '["a", "b"]'
+    body: [fetch_item]
+    on_complete: done
+
+  fetch_item:
+    type: operation
+    operation: http.request
+    inputs:
+      method: GET
+      url: "https://api.example.com/items/{{.loop.Item}}"
+
+  done:
+    type: terminal
+    status: success
+```
+
+The requests use `/items/a` and `/items/b` in order. `while` bodies also dispatch `operation` steps; use `{{.loop.Index}}` or another available value in their inputs because `{{.loop.Item}}` is nil for a `while` loop. See [operation inputs and outputs](/cli/user-guide/workflow-syntax.md#operation-state).
+
+Previously, an `operation` step in either loop body failed with `step type provider not configured`. Workflows that used a command step as a workaround can place the operation step directly in `body`; the operation still needs an available provider and valid inputs.
+
 ### Example: Process Multiple Environments
 
 ```yaml
@@ -562,7 +595,7 @@ states:
 
   run_fmt:
     type: step
-    command: make fmt
+    command: make format
     on_success: green_loop
 
   done:

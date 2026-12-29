@@ -65,6 +65,8 @@ AWF distinguishes a locally configured timeout from an earlier parent deadline a
 - An earlier parent deadline preserves the parent deadline error without inventing local timeout details.
 - User cancellation preserves `context.Canceled` rather than being reported as a timeout.
 
+For `http.request`, an expired request-specific `timeout: 5` reports `http.request: request timeout after 5s`. If an earlier caller deadline ends the request, the error starts with `http.request: request timeout:` and does not attribute the failure to the five-second setting. The error remains identifiable as `context.DeadlineExceeded` in either case.
+
 External agent CLIs, remote APIs, proxies, and hosting platforms may enforce their own limits. AWF cannot remove deadlines imposed outside the workflow process.
 
 ## See also

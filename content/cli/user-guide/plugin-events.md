@@ -11,6 +11,10 @@ Plugin Events enable real-time communication between AWF core and plugins, and b
 
 Workflow execution events carry `workflow_id`, `attempt_id`, and `parent_attempt_id` in plugin metadata. The workflow ID stays the same across `awf run` and its resumes; each attempt gets a distinct attempt ID. On an initial run, `parent_attempt_id` is an empty string. On a resume, it identifies the immediately preceding attempt. Join these values with the [audit trail](/cli/reference/audit-trail-schema.md) and [OTLP spans](/cli/user-guide/tracing.md) using `(workflow_id, attempt_id)`; deduplicate replayed records by `attempt_id`.
 
+Event metadata also includes `workflow_attempt` as a decimal string: `"1"` on the initial run, `"2"` on the first resume, and so on. This counts workflow runs and resumes; it does not count command retries within a step. Audit entries retain their existing fields and do not include this ordinal.
+
+When `.awf/config.yaml` sets `project_reference: "team/payments"`, workflow execution event metadata also carries `"project_reference": "team/payments"`. The value is copied from the originating execution, including on resumes and nested workflows. The key is absent when the reference is unset or empty; it is a telemetry label, not a permission or plugin input. See [project configuration](/cli/user-guide/configuration.md#project-reference-for-telemetry).
+
 ## Overview
 
 AWF emits structured events at each step of workflow execution:
@@ -178,16 +182,24 @@ Metadata: map[string]string{
 }
 ```
 
-**`step.retrying`** — Emitted before retry attempt
+**`step.retrying`** — Emitted after the backoff wait completes and before the next command attempt. If the run is cancelled during backoff, no retry event is emitted.
 
 ```go
 Metadata: map[string]string{
-    "workflow_id":   "wf-abc-123",
-    "step_name":     "deploy",
-    "attempt":       "2",
-    "max_attempts":  "3",
+    "workflow_id":        "wf-abc-123",
+    "attempt_id":         "550e8400-e29b-41d4-a716-446655440000",
+    "parent_attempt_id": "",
+    "workflow_attempt":   "1",
+    "step_name":         "deploy",
+    "attempt":           "1",
+    "step_occurrence_id": "b449d377-9ded-49bb-a2a5-a59bc441ae99",
+    "retry_ordinal":     "1",
 }
 ```
+
+Here `attempt` and `retry_ordinal` identify the completed command attempt that triggered the retry. The following command attempt has `attempt_ordinal: 2` on its `shell.execute` span. `step_occurrence_id` is an opaque UUID shared by every command attempt span and retry event for this execution of the step. Another execution of the step gets a different ID. Join the event to its command spans by `(workflow_id, attempt_id, step_occurrence_id)`; `retry_ordinal` matches the preceding span's `attempt_ordinal`. These fields contain no command, output, prompt, input, or credential values. See [Distributed Tracing](/cli/user-guide/tracing.md).
+
+Existing subscribers can keep reading `attempt`. The timing has changed: a consumer that previously treated `step.retrying` as the start of backoff should now treat it as the announcement of the next attempt after backoff. Older events have no `workflow_attempt`, `step_occurrence_id`, or `retry_ordinal` fields.
 
 ## Emitting Custom Events
 

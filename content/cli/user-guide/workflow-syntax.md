@@ -49,6 +49,7 @@ states:
 |-------|------|----------|-------------|
 | `name` | string | Yes | Workflow identifier |
 | `version` | string | No | Semantic version |
+| `schema.id`, `schema.version` | strings | No | Declared workflow grammar, for example `awf.workflow` and `1.2.0`; both are required when `schema` is present. See [schema migration](/cli/user-guide/workflow-schemas.md). |
 | `description` | string | No | Human-readable description |
 | `inputs` | array | No | Input parameter definitions |
 | `states` | object | Yes | State definitions |
@@ -460,7 +461,7 @@ For **automated cross-step session resume** (no stdin loop), use `mode: single` 
 
 | Option | Type | Required | Description |
 |--------|------|----------|-------------|
-| `provider` | string | Yes | Agent provider: `claude`, `codex`, `gemini`, `github_copilot`, `mistral_vibe`, `opencode`, `openai_compatible` |
+| `provider` | string | Yes | Agent provider: `claude`, `codex`, `gemini`, `github_copilot`, `mistral_vibe`, `opencode`, `pi`, `openai_compatible` |
 | `mode` | string | No | `single` (default) or `conversation` (interactive user-driven loop) |
 | `prompt` | string | Yes* | Prompt template (supports `{{.inputs.*}}` and `{{.states.*}}` interpolation); in `mode: conversation` this serves as the first user message |
 | `prompt_file` | string | No* | Path to external prompt template file (mutually exclusive with `prompt`; not supported in `mode: conversation`) |
@@ -479,13 +480,14 @@ For **automated cross-step session resume** (no stdin loop), use `mode: single` 
 
 ### Session Tracking
 
-The `conversation:` sub-struct opts an agent step into session tracking. Its presence — even empty — switches the step from `provider.Execute` (no session) to `provider.ExecuteConversation` (captures the provider's session ID). This lets **another** step resume the same session later via `continue_from`.
+The `conversation:` sub-struct opts an agent step into session tracking. Its presence — even empty — switches the step from `provider.Execute` (no session) to `provider.ExecuteConversation` (captures the provider's session ID). Another step can resume the same session later via `continue_from`, or start from an ID supplied to this run via `session`.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `continue_from` | string | - | Step name whose session this step should resume. Target step must have already run and been session-tracked. |
+| `session` | string template | empty | Provider session ID to start from. An empty resolved value starts a fresh session. Cannot be combined with non-empty `continue_from`; `openai_compatible` rejects a non-empty resolved ID. |
 
-**Three usage patterns:**
+**Four usage patterns:**
 
 ```yaml
 # 1. No session tracking (plain one-shot agent call)
@@ -508,6 +510,14 @@ recall:
   prompt: "..."
   conversation:
     continue_from: seed
+
+# 4. Session tracking, starts from an ID supplied to this run
+review:
+  type: agent
+  provider: claude
+  prompt: "Continue the review."
+  conversation:
+    session: "{{.inputs.review_session}}"
 ```
 
 See [Conversation Mode & Session Tracking](/cli/user-guide/conversation-steps.md) for the full reference and cross-provider examples.
@@ -598,9 +608,10 @@ See [Agent Steps](/cli/user-guide/agent-steps.md#mcp-proxy---tool-interception-a
 | `github_copilot` | `copilot` CLI | Multi-turn when session metadata is available | GitHub Copilot CLI |
 | `mistral_vibe` | `vibe` CLI | Stateless fallback; no fabricated session IDs | Mistral Vibe CLI |
 | `opencode` | `opencode` CLI | Multi-turn (session resume via `-s`) | OpenCode CLI |
+| `pi` | `pi` CLI | Multi-turn (session resume via `--session`) | pi coding agent CLI |
 | `openai_compatible` | HTTP API | Full multi-turn (messages array) | Chat Completions API (OpenAI, Ollama, vLLM, Groq) |
 
-> **Conversation mode and providers:** All providers support multi-turn conversations. CLI-based providers with stable session identifiers (`claude`, `codex`, `gemini`, `github_copilot`, `opencode`) use native session resume flags or metadata to maintain context across turns. If session ID extraction fails, the provider falls back to stateless mode gracefully. `mistral_vibe` currently uses transcript-in-prompt fallback unless Vibe output exposes a stable session ID. `openai_compatible` maintains full conversation history via the Chat Completions API messages array.
+> **Conversation mode and providers:** All providers support multi-turn conversations. CLI-based providers with stable session identifiers (`claude`, `codex`, `gemini`, `github_copilot`, `opencode`, `pi`) use native session resume flags or metadata to maintain context across turns. If session ID extraction fails, the provider falls back to stateless mode gracefully; pi starts a new session without prior turns. `mistral_vibe` currently uses transcript-in-prompt fallback unless Vibe output exposes a stable session ID. `openai_compatible` maintains full conversation history via the Chat Completions API messages array.
 
 ### Agent Output
 
@@ -611,6 +622,7 @@ Agent responses are captured in the step state:
 | `{{.states.step_name.Output}}` | string | Raw response text |
 | `{{.states.step_name.Response}}` | object | Parsed JSON (if response is valid JSON) |
 | `{{.states.step_name.TokensUsed}}` | int | Tokens consumed by this agent step |
+| `{{.states.step_name.SessionID}}` | string | Provider session ID for a step with conversation state; empty if no ID was captured. See [Variable Interpolation](/cli/reference/interpolation.md#sessionid). |
 
 ### Multi-Turn Conversations
 
@@ -686,6 +698,8 @@ Required options: `base_url` (root API URL, `/chat/completions` appended automat
 ## Operation State
 
 Execute a declarative plugin operation. Operations provide structured access to external services (e.g., GitHub) without shell scripting. Inputs are validated against the operation schema and outputs are accessible via `{{.states.step_name.Response.field}}`.
+
+Operations can also run inside `for_each` and `while` loop bodies. Their inputs are interpolated with the current loop context before dispatch. See [plugin operations in loop bodies](/cli/reference/loop.md#plugin-operations-in-loop-bodies) for a complete example and migration note.
 
 ### Basic Operation Step
 
@@ -870,6 +884,8 @@ label_multiple:
 ### Notification Operations
 
 AWF includes a built-in notification provider with a single `notify.send` operation that dispatches to two backends. See [Plugins - Built-in Notification Plugin](/cli/user-guide/plugins.md#built-in-notification-plugin) for configuration details.
+
+For `notifier.send`, `notifier.update`, `notifier.react`, and `notifier.upload`, install the optional [Notifier plugin](/cli/plugins/notifier.md). These operations delegate to an installed adapter and require exact permissions in the Notifier manifest. Existing `notify.send` workflows continue to use the built-in provider.
 
 #### notify.send
 
@@ -1492,8 +1508,8 @@ When a `call_workflow` is executed within an installed pack, workflow name resol
 
 | Syntax | Resolution |
 |--------|------------|
-| `workflow: helper` | Resolves relative to the current pack's `workflows/` directory first, then falls back to local workflows |
-| `workflow: other-pack/helper` | Resolves to the `helper` workflow in the `other-pack` installed pack |
+| `workflow: helper` | Tries the current pack first; if loading fails, falls back to local workflows |
+| `workflow: other-pack/helper` | Resolves to the `helper` workflow in the `other-pack` installed pack, without falling back to local workflows |
 | `workflow: my-local-wf` | If no pack context, resolves as a local workflow (existing behavior) |
 
 ```yaml
@@ -1514,7 +1530,7 @@ validate:
   on_success: done
 ```
 
-For local workflows (no pack context), `call_workflow` resolution is unchanged.
+For pack workflows started through `awf serve`, bare calls and qualified calls to the current pack use the parent's installation, including after resume. A call to a different pack selects that pack separately. For local workflows (no pack context), bare `call_workflow` resolution is unchanged.
 
 ### Nested Sub-Workflows
 
@@ -1536,6 +1552,48 @@ Sub-workflow errors propagate to the parent:
 - If sub-workflow reaches a `terminal` state with `status: failure`, parent follows `on_failure`
 - If sub-workflow times out, parent receives timeout error and follows `on_failure`
 - If sub-workflow definition is not found, execution fails with `undefined_subworkflow` error
+
+AWF checks the child's `requires` block before starting the child. If a required plugin is missing or disabled, the parent `call_workflow` step is marked failed and follows its failure transition. The child's start hook, error hook, and steps do not run. For example, when `helper.yaml` requires an unavailable plugin:
+
+```yaml
+# helper.yaml
+name: helper
+version: "1.0.0"
+requires:
+  plugins:
+    nexus: ">=0.1.0"
+states:
+  initial: work
+  work:
+    type: command
+    command: echo "helper started"
+    on_success: done
+  done:
+    type: terminal
+```
+
+The parent can route the failed call to a fallback:
+
+```yaml
+# parent.yaml
+name: parent
+version: "1.0.0"
+states:
+  initial: call-helper
+  call-helper:
+    type: call_workflow
+    workflow: helper
+    on_success: done
+    on_failure: fallback
+  fallback:
+    type: command
+    command: echo "helper unavailable"
+    on_success: done
+  done:
+    type: terminal
+```
+
+If the fallback completes, `awf run` succeeds even though `call-helper` remains failed in the run state. Without a failure route, `awf run` exits with code `3` and reports the missing plugin under `requires.plugins.<name>`, with an `awf plugin enable <name>` hint. Previously, a missing child requirement stopped the parent before its `on_failure` route could run. To retain that behavior, remove the recovery route from the call step; this also stops recovery from other child failures. Ordered `transitions` still take priority over `on_failure`.
 
 ### Using Call Workflow in Loops
 
@@ -1870,8 +1928,7 @@ See [Variable Interpolation Reference](/cli/reference/interpolation.md) for comp
 
 ## Requirements
 
-A workflow declares the plugins it needs under `requires`. `awf validate` and `awf run` check them before any other
-check of the workflow, and fail with a message that names each missing plugin and the command that installs it.
+A workflow declares the plugins it needs under `requires`. `awf validate` and `awf run` check them before execution and fail with a message that names each missing plugin and how to install or enable it. The run check applies to full runs, targeted steps (`--step`), and interactive runs (`--interactive`). It covers the whole workflow even when only one step is selected. In targeted mode, the check precedes template expansion and step lookup; in interactive mode, it precedes step prompts and execution state initialization.
 
 ```yaml
 name: review
@@ -1888,13 +1945,18 @@ states:
 | Field | Description |
 |-------|-------------|
 | `requires.plugins` | awf plugin name → version constraint. An empty constraint (`""`) accepts any version. A plugin without a semantic version, such as a built-in of a development build, passes any constraint. |
-| `requires.agent_plugins` | Agent provider → list of plugins of that agent CLI. `claude` is the only provider awf can check: it reads `plugins/installed_plugins.json` of `CLAUDE_CONFIG_DIR` (default `~/.claude`), and accepts a plugin installed for the user or for a project that contains the current directory. |
+| `requires.agent_plugins` | Agent provider → list of plugins of that agent CLI. `claude` is the only provider awf can check: it reads `plugins/installed_plugins.json` of `CLAUDE_CONFIG_DIR` (default `~/.claude`), and accepts a plugin installed for the user or for a project that contains the current directory. This check runs once against AWF's process directory, before an interpolated agent step `dir` is known. |
+
+For Claude, a missing `installed_plugins.json` file or a registry containing `"plugins": {}` means no plugins are installed. A registry whose `plugins` object is missing or `null` cannot be read as a valid registry. A declared Claude plugin is then reported as unverifiable in workflow pack dependency reports, without an install suggestion; workflow validation and execution report the registry error as an unmet prerequisite.
 
 A workflow started by a `call_workflow` step has its requirements checked when the step loads it, before its hooks
-and its first step: a missing requirement fails the `call_workflow` step with the same message.
+and its first step: a missing requirement fails the parent `call_workflow` step. Its failure route can recover; without one, the requirement diagnostic is returned to the caller. See [sub-workflow error handling](#error-handling).
 
-`awf validate --skip-plugins` skips the check of `requires.plugins`, not that of `requires.agent_plugins`. A pack
-declares the same block in its manifest for all its workflows: see [Workflow Packs](/cli/user-guide/workflow-packs.md#manifest-fields).
+`awf validate` checks both requirement fields for a named workflow and for every direct `.yaml` workflow in a directory passed with `--dir`. A missing AWF plugin is reported under `requires.plugins.<name>` with install and enable guidance; a missing Claude plugin is reported under `requires.agent_plugins.claude` with an install command. Multiple missing requirements are reported together. `--skip-plugins` skips both requirement checks and plugin validators in either mode, while other workflow checks remain active. Previously, `--dir` did not check requirements and `--skip-plugins` still checked agent plugins. See [CLI Commands](/cli/user-guide/commands.md#awf-validate) for directory validation and migration guidance.
+
+For `awf run --step` and `awf run --interactive`, `--skip-plugins` also bypasses both requirement checks. Use it only when the steps you will execute do not need plugin-backed operations or custom step types. See [run prerequisites](/cli/user-guide/commands.md#plugin-prerequisites-in-targeted-and-interactive-runs) for the behavior change and exit status.
+
+A pack declares the same block in its manifest for all its workflows: see [Workflow Packs](/cli/user-guide/workflow-packs.md#manifest-fields).
 
 ## Hooks
 
@@ -1922,7 +1984,7 @@ my_step:
 
 ## Working Directory
 
-Steps can specify a working directory:
+Shell and agent steps can specify a working directory:
 
 ```yaml
 build:
@@ -1932,7 +1994,7 @@ build:
   on_success: test
 ```
 
-The `dir` field supports variable interpolation.
+The `dir` field supports variable interpolation, including `{{.env.NAME}}` and prior step outputs, and AWF path variable resolution. On an agent step, AWF runs the provider CLI in the resolved directory, including in conversation mode. Without `dir`, the CLI inherits AWF's process directory. A missing directory fails when the CLI starts; a `dir` template error fails the step before launch. See [Agent Working Directory](/cli/user-guide/agent-steps.md#working-directory) for an example and the change from earlier behavior.
 
 ---
 

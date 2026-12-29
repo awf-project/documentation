@@ -8,6 +8,8 @@ aliases: ["/cli/docs/development/architecture/"]
 
 AWF follows Hexagonal (Ports and Adapters) / Clean Architecture with strict dependency inversion.
 
+Workflow schema discovery and migration follow these layers. `internal/domain/schema/` owns schema references, compatibility epochs (`1.0.0` through `1.2.0`), diagnostics, and ordered migration rules. `internal/domain/ports/schema.go` defines catalog, interpreter, raw repository, plugin metadata, and migration interfaces. `internal/application/schema_service.go` resolves a declared or inferred source, validates with the selected artifact, plans and previews edits, and checks the target before saving. Repository adapters load frozen historical JSON artifacts, generate the current artifact from YAML types and built-in operations, and preserve raw YAML while comparing source revisions for writes. The CLI exposes these services through `awf schema` and `awf migrate`; the catalog and static plugin inventory support editors. See [workflow schemas and migration](/cli/user-guide/workflow-schemas.md).
+
 ## Overview
 
 ```
@@ -33,8 +35,10 @@ AWF follows Hexagonal (Ports and Adapters) / Clean Architecture with strict depe
 ┌───────────────────────────┴─────────────────────────────────┐
 │                  INFRASTRUCTURE LAYER                       │
 │ YAMLRepository │ JSONStateStore │ AgentProviders │ Agents   │
-│ GitHub │ Notify │ MCP │ Transcript Record                   │
+│ MCP │ Transcript Record │ Plugin Manager                     │
 └─────────────────────────────────────────────────────────────┘
+        Built-in providers: plugins/github, plugins/http, plugins/notify
+        External Notifier source: plugins/notifier
 ```
 
 ## Dependency Rule
@@ -60,7 +64,7 @@ The core business logic. No external dependencies.
 
 **Components:**
 - `workflow/` - Workflow, Step, State, Context entities
-- `plugin/` - Plugin manifest, operation schema, state entities
+- `pluginmodel/` - Plugin manifest, operation schema, state entities
 - `operation/` - Operation interface, OperationRegistry, input validation (ValidateInputs)
 - `ports/` - Repository, StateStore, Executor, PluginManager, OperationProvider interfaces
 
@@ -191,6 +195,15 @@ Orchestrates use cases using domain entities and ports.
 - `StateManager` - State persistence management
 - `TemplateService` - Template loading and resolution
 - `PluginService` - Plugin lifecycle orchestration
+- `PluginOperationDelegator` - Wraps the active operation provider with host-owned scope, authorization, availability, and cycle checks for plugin-to-plugin calls
+
+`ExecutionService` allocates and persists each history attempt before projecting its workflow ID, attempt ID, and immediate resume parent ID into audit events, plugin event metadata, and execution spans. Nested workflows inherit the caller's trace but allocate their own attempt correlation. The CLI's resume setup injects the configured tracer into `ExecutionSetup` and flushes it after execution, plugin, audit, and transcript cleanup.
+
+The execution service sets root span workflow identity, outcome, and recognized catalog failure codes without attaching the audit user or error text. An unhandled non-zero command result receives the catalog code `EXECUTION.COMMAND.FAILED`; plain and unknown errors remain unclassified. CLI `run` and `resume` resolve `--otel-profile` over the current project `telemetry.profile` before creating a tracer. The profile is not stored in execution state. The OTLP adapter's `minimal` exporter filters spans and typed attributes at export, normalizes resource and instrumentation scope, and drops events, links, and status descriptions. A tracer initialization error replaces the tracer with a no-op implementation while execution continues. See [minimal profile export](/cli/user-guide/tracing.md#minimal-profile-export).
+
+Attempt correlation also carries the persisted workflow attempt number. `ExecutionService` projects it as `workflow_attempt` to execution spans (integer) and plugin event metadata (decimal string); audit events keep their existing schema. For a command step, `executeStepCommand` creates one opaque step occurrence ID and routes both single attempts and retries through `executeCommandAttempt`. That helper starts a separate `shell.execute` span per invocation and adds the occurrence ID, one-based `attempt_ordinal`, a result exit code when present, and an executor error when returned. The retry loop waits before publishing `step.retrying`, so cancellation during backoff cannot announce a command that never starts. Each retry event carries the same occurrence ID and the completed attempt's one-based `retry_ordinal`. The ID is scoped to the step execution, not shared across concurrent workflows.
+
+The project configuration loader accepts an optional opaque `project_reference`. CLI, HTTP, ACP, and TUI setup pass it to the application layer, which captures it in each new `ExecutionContext` and its persisted snapshot. Resume uses that saved value rather than the current configuration; legacy snapshots stay unset. The application projects non-empty references into audit events, plugin event metadata, and tracing attributes, including nested executions and isolated plugin RPC spans. The reference does not enter workflow inputs, agent options, validation, or authorization. See [project configuration](/cli/user-guide/configuration.md#project-reference-for-telemetry).
 
 **Unified Execution Port (F107):**
 - `WorkflowFacade` - Unified entry point across all interfaces (CLI, HTTP API, ACP, TUI)
@@ -217,21 +230,32 @@ Implements domain ports with concrete technologies.
 **Location:** `internal/infrastructure/`
 
 **Adapters:**
-- `agents/` - AI agent providers (Claude, Gemini, Codex, OpenCode, OpenAI-Compatible) implementing `AgentProvider`; CLI-based providers delegate to a shared `baseCLIProvider` with per-provider hooks (arg building, session ID extraction, output transformation, option validation)
+- `agents/` - AI agent providers (Claude, Gemini, Codex, GitHub Copilot, Mistral Vibe, OpenCode, pi, OpenAI-Compatible) implementing `AgentProvider`; CLI-based providers delegate to a shared `baseCLIProvider` with per-provider hooks (arg building, session ID extraction, output transformation, option validation). pi also implements `AgentPreflighter` for `pi auth check --json`; its hooks parse JSONL output, extract the leading session ID and sum usage across assistant messages. It has no MCP proxy injector and rejects enabled `mcp_proxy` configuration.
 - `config/` - Configuration file loading
 - `diagram/` - Workflow diagram generation (DOT/Graphviz)
 - `errors/` - Error formatting adapters implementing `ErrorFormatter`
 - `executor/` - Shell executor implementing `Executor`
 - `expression/` - Expression evaluator implementing `ExpressionEvaluator` and `ExpressionValidator`
-- `github/` - Built-in GitHub operation provider implementing `OperationProvider` (issue/PR/label/project operations, batch executor, auth fallback)
 - `logger/` - Zap logger implementation (console, JSON, multi-logger, secret masking)
+- `otel/` - Tracer factory that validates the selected profile, resolves endpoint and service name from caller settings and standard OpenTelemetry environment variables, and normalizes a terminal collector root slash. The provider constructs a scheme-aware OTLP gRPC endpoint from the resolved configuration, preserving its HTTP plaintext or HTTPS TLS choice without letting exporter endpoint environment variables change it. With no endpoint the factory returns a no-op tracer; the opt-in minimal profile projects a restricted span shape at export
 - `mcp/` - MCP server adapter wrapping the official `github.com/modelcontextprotocol/go-sdk` with provider registration, deduplication, and stdio transport; exposes `RegisterProvider(ports.ToolProvider)` and `ServeStdio(ctx)` (F104)
-- `notify/` - Built-in notification operation provider implementing `OperationProvider` (desktop, webhook backends)
 - `pluginmgr/` - Plugin lifecycle (manifest, state, gRPC connections); delegates transport to `pkg/registry/`
 - `repository/` - YAML file loader implementing `Repository`
 - `store/` - JSON state store implementing `StateStore`, SQLite history storage
 - `tokenizer/` - Token counting implementations (`ApproximationTokenizer`, `TiktokenTokenizer`) implementing `ports.Tokenizer`; injected into `baseCLIProvider` for unified token counting across all CLI agent providers
 - `xdg/` - XDG directory discovery
+
+**Official plugin source (`plugins/`):** `github/`, `http/`, and `notify/` implement the in-process `OperationProvider` interface. `ExecutionSetup` composes them with the external plugin provider according to the enabled plugin state; their source location does not make them separately installed RPC plugins. `notifier/` contains the separately installed Notifier binary, manifest, and standard-library-only `contract/` package. Its operations reach adapters through host delegation. `notifier-slack/` and `notifier-discord/` are separately installed RPC adapters. Each owns its provider requests, response translation, and rate-limit retries; the Notifier router selects the target and preserves the portable result shape for Slack uploads.
+
+**Agent working directory:** `ExecutionService` resolves a single-turn agent step's `dir` and places it in the domain `working_dir` option; `ConversationManager` applies the same rule for conversation steps. The step value takes precedence over an existing option value. The shared `baseCLIProvider` passes it to `ExecCLIExecutor`, which sets the child process directory. With no directory set, the child inherits AWF's process directory. OpenCode's MCP injector also writes its workspace configuration in the selected directory when the proxy is enabled. Provider preflight remains in AWF's process directory; the workflow's `requires.agent_plugins` check also runs there before step interpolation.
+
+**Agent option resolution and OpenCode permissions:** `ExecutionService` and `ConversationManager` use the same recursive option resolver before calling a provider, so templates inside option maps and lists resolve in both single-turn and conversation steps without changing the step definition. The OpenCode adapter validates its options, then serializes ordered permission rules into `OPENCODE_CONFIG_CONTENT` for both the global and selected agent permission blocks. It retains unrelated inline configuration and starts `opencode run --standalone` for a step with permissions. `ExecCLIExecutor` sets the child `PWD` to the resolved working directory when it constructs an environment with these overrides, so OpenCode sees the same directory as the process.
+
+**Session ID interpolation:** `buildInterpolationContext` copies each execution step state's `Conversation.SessionID` into `interpolation.StepStateData.SessionID`, using an empty string when `Conversation` is nil. The interactive executor's failure path also copies the ID into its interpolation context. Both workflow and interpolation state-property validation maps accept `SessionID`, so a later step can resolve `{{.states.<step>.SessionID}}` in a template. The expression context does not include this field.
+
+**Agent execution metadata:** Claude's `extractModel` hook reads the reported model from a valid `system/init` stream event independently of the usage hook. The shared `baseCLIProvider` carries it through `AgentResult` or `ConversationResult`, including on a failed command with partial output. Claude sets `discardFailureUsage`, so a failed CLI command contributes no token counts or cost even if its output contains usage. `ExecutionService` writes the result model to `StepState.Model` for ordinary, session-tracked, and interactive agent steps; it also copies conversation input/output token counts and `TokensEstimated` to step state. An empty model is omitted from persisted JSON. The model is not exposed through interpolation, transcript payloads, or HTTP event frames.
+
+**Agent usage telemetry:** `workflow.TokenUsage` carries optional input, output, cached input, and total counts through `AgentResult` and `ConversationResult`. A nil count is unknown; a pointer to zero is a known zero. The CLI adapter synchronizes tokenizer counts with this structure and marks estimates. The OpenAI-compatible adapter decodes optional response usage and merges tool-call responses field by field, retaining a count only when every response reports it. `ExecutionService` projects the resolved provider, effective result model, and known counts onto the `agent.call` span for ordinary and conversation paths, including partial results. The legacy aggregate state fields and `tokens_used` span attribute remain available; detailed usage does not enter workflow interpolation. See [agent call spans](/cli/user-guide/tracing.md#agent-call-spans-agentcall).
 
 **Shared Packages (`pkg/`):**
 - `pkg/registry/` - Shared GitHub Releases transport (versioning, downloads, checksum verification) used by plugin system and workflow pack system
@@ -275,7 +299,7 @@ type RPCPluginManager struct {
 }
 
 func (m *RPCPluginManager) Init(ctx context.Context, name string) error {
-    // 1. Discover binary at ~/.local/share/awf/plugins/<name>/awf-plugin-<name>
+    // 1. Discover binary in the configured, local, or global plugin root
     // 2. Verify version compatibility from plugin.yaml
     // 3. Start plugin process via HashiCorp go-plugin
     // 4. Establish gRPC connection with 5s timeout (NFR-002)
@@ -322,6 +346,11 @@ service OperationService {
     rpc Execute(ExecuteRequest) returns (ExecuteResponse) {}
 }
 
+// HostOperationService: caller-bound plugin operation delegation
+service HostOperationService {
+    rpc DelegateOperation(DelegateOperationRequest) returns (DelegateOperationResponse) {}
+}
+
 // ValidatorService: custom workflow validation rules
 service ValidatorService {
     rpc ValidateWorkflow(ValidateWorkflowRequest) returns (ValidateWorkflowResponse) {}
@@ -332,6 +361,12 @@ service ValidatorService {
 service StepTypeService {
     rpc ListStepTypes(ListStepTypesRequest) returns (ListStepTypesResponse) {}
     rpc ExecuteStep(ExecuteStepRequest) returns (ExecuteStepResponse) {}
+}
+
+// Optional live output for operations and custom step types
+service ExecutionStreamService {
+    rpc ExecuteStream(ExecuteRequest) returns (stream ExecuteStreamResponse) {}
+    rpc ExecuteStepStream(ExecuteStepRequest) returns (stream ExecuteStepStreamResponse) {}
 }
 
 // EventService: real-time event delivery (F090)
@@ -347,14 +382,24 @@ service EventService {
 - **Timeout Protection** — Plugin startup enforced with 5s deadline via goroutine+select pattern
 - **Error Handling** — Binary not found (exit 4), version mismatch (exit 1), plugin crash (exit 3)
 
+**Plugin output path:**
+
+For CLI runs with `--output streaming` or `--output buffered`, `ExecutionService` places per-step stdout and stderr writers in the execution context. The plugin manager uses the optional `ExecutionStreamService` for operations and custom step types, forwarding output chunks to those writers before receiving the final result. The CLI renders complete prefixed lines and bounds long lines and buffered output. When a plugin does not implement the streaming RPC, the SDK client falls back to the existing unary `Execute` or `ExecuteStep` call. Silent runs and callers without output writers use unary execution directly. Streaming handlers send output chunks followed by one result; a stream ending without a result is an error. The [Docker plugin](/cli/plugins/docker.md) implements both streaming interfaces for builds and runs.
+
 **Plugin Discovery:**
 
-Plugins are discovered from `$XDG_DATA_HOME/awf/plugins/` (default: `~/.local/share/awf/plugins/`). Each plugin requires:
-- Directory named `awf-plugin-<name>`
+Plugins are discovered from `.awf/plugins/` before `$XDG_DATA_HOME/awf/plugins/` (default: `~/.local/share/awf/plugins/`), unless `AWF_PLUGINS_PATH` overrides discovery. Each plugin requires:
+- Plugin directory under a discovery root (the standalone Notifier example uses `notifier/`)
 - Executable binary `awf-plugin-<name>` in that directory
 - Manifest `plugin.yaml` with version and capability declarations
 
+**Plugin installation and state:** The CLI chooses one destination before downloading: `--global` selects the XDG data root; otherwise a configured directory wins, followed by the first existing local or global root. The installer stages and validates the download, then serializes publication by destination. It retains the previous directory until publication and plugin state finalization succeed, and uses a transaction record to recover interrupted replacements. The CLI passes a rendering-neutral result to the UI with the selected scope, destination, version, and enabled state.
+
+The JSON plugin state store records source information and binary checksums. Checksums are keyed by installation path, so local and global copies can have different trusted hashes; runtime verification uses the discovered copy's path. Historical name-only checksums and the older `plugins.json` location under the storage root remain readable. State updates use a lock across load, modify, and save to preserve concurrent changes. See [Managing Plugins](/cli/user-guide/plugins.md#managing-plugins) for command behavior.
+
 **SDK for Plugin Authors:**
+
+`awf plugin init` selects a template set in the CLI for `operation` or `canonical-port`; omission selects `operation`. The canonical-port template generates an SDK `send` operation, a `NotifierAdapter` interface, and an injected mock. The handler validates inputs before calling the adapter and returns sanitized operation results for adapter failures. Backend selection remains the generated plugin author's responsibility; the host still routes operations by the manifest runtime ID and local operation name. See [the scaffold tutorial](/cli/getting-started/first-plugin.md#try-the-canonical-port-scaffold).
 
 Plugin authors implement the SDK interface and call `sdk.Serve()` from main:
 
@@ -388,12 +433,22 @@ The SDK handles:
 - Input validation helpers (GetStringDefault, GetIntDefault, etc.)
 - Result construction (NewSuccessResult, NewErrorResult)
 
+**Plugin operation delegation:** The plugin manager wraps its active `OperationProvider` with the application-layer `PluginOperationDelegator`. A root external operation receives an opaque host-owned scope ID in `ExecuteRequest`. The SDK places that ID on the operation handler's context. A plugin using `BrokerAwarePlugin` can call the host's `HostOperationService` through the same broker connection used for events.
+
+The host binds the request to that connection's caller identity, checks the active scope and the caller manifest's exact allow list, and verifies that the target is enabled and advertises the operation. It routes the call through the existing provider with a child scope, removes scopes after each call, rejects a plugin repeated in the chain, and propagates context cancellation and deadlines. Built-in operations and legacy external operations retain their existing execution path. See [Calling Another Plugin Operation](/cli/user-guide/plugins.md#calling-another-plugin-operation) for the author-facing contract.
+
+The optional [Notifier plugin](/cli/plugins/notifier.md) uses this path for `notifier.*` operations. Its operation schemas and defaults come from the installed plugin, and its broker-aware handler chooses an adapter operation. The host checks availability and the Notifier manifest's exact delegation permission. CLI, interactive, single-step, resume, HTTP, ACP, and TUI execution use the shared plugin system; validation discovers Notifier schemas through the same external provider. AWF no longer registers an in-process Notifier operation provider or fallback validation schema.
+
+The standalone [Tracker plugin](/cli/plugins/tracker.md) also uses the host delegation path. Its handler validates canonical issue inputs, resolves the configured or per-operation backend, and delegates to `tracker-<backend>.<operation>`. The host enforces the manifest's exact allow list and adapter availability. Tracker then checks and narrows adapter results to its canonical output fields; adapter-specific fields and private failure details do not pass through to workflows. Validation loads Tracker's schemas from the enabled plugin, while CLI, resume, HTTP, ACP, and TUI execution share the existing plugin system.
+
+The standalone [Jira](/cli/plugins/tracker-jira.md) and [Linear](/cli/plugins/tracker-linear.md) adapters implement that contract through provider APIs and also expose direct operations. Each adapter owns its credential configuration, provider requests, issue mapping, and provider-specific validation. Jira discovers the deployment before choosing Cloud REST v3 or Server/Data Center REST v2; Linear uses GraphQL and resolves team keys to IDs for creation. Tracker retains the portable issue contract and does not handle provider credentials or provider-specific project and JQL operations.
+
 **Built-in Providers:**
 
 AWF ships with 3 built-in operation providers:
-- `github.*` — Issue/PR operations (in-process, zero IPC overhead)
-- `http.request` — REST API calls (in-process)
-- `notify.send` — Workflow completion alerts (in-process)
+- `github.*` — Issue/PR operations (`plugins/github`, in-process, zero IPC overhead)
+- `http.request` — REST API calls (`plugins/http`, in-process)
+- `notify.send` — Workflow completion alerts (`plugins/notify`, in-process)
 
 Built-in providers are synthesized as PluginInfo entries and appear in `awf plugin list` with type `builtin`. They can be disabled/enabled like external plugins.
 
@@ -407,8 +462,6 @@ Plugin errors map to domain error codes:
 
 See [ADR-015](/cli/adr/015-grpc-go-plugin-transport-for-external-plugins.md) for design rationale and trade-offs.
 
-```
-
 ### Interfaces Layer
 
 External communication adapters.
@@ -418,6 +471,16 @@ External communication adapters.
 **Components:**
 - `cli/` - Cobra command handlers
 - `cli/ui/` - Terminal UI components (colors, progress bars)
+
+**Run setup and prerequisite flow:** `internal/interfaces/cli/run.go` uses one `runSetup` per full, targeted, or interactive command. It owns the history store until `ExecutionSetup.Build` succeeds, then transfers store ownership to the setup result. It also owns one plugin initialization and cleanup for the command. Interactive execution starts plugins lazily when the workflow declares AWF plugin prerequisites or a confirmed operation needs them; both paths reuse the same plugin system.
+
+`internal/interfaces/cli/execution_wiring.go` assembles the shared `ExecutionSetup` options for `run`, `resume`, and `serve`: agent aliases and roles, tool proxy, pack loader, plugin providers and events, transcript factory and directory, history, templates, notifications, and project reference. Each command adds its own resources and behavior; root-injected setup options are applied last. The assembler makes successful setup cleanup idempotent. `resume` takes the pack name from saved state and supplies its own input reader and recorder. `serve` shares the setup across HTTP executions while passing pack identity per run and creating a recorder per run. It uses the root configuration's storage path and command executor. On server shutdown, HTTP handling stops, active executions are cancelled, remaining active runs are recorded as interrupted, and execution resources are closed before tracer, audit, and plugin cleanup.
+
+`ExecutionService` records a failed `call_workflow` step with the parent run's transcript context before applying its failure route. This covers child execution failures, rejected child prerequisites, and structural call errors. When recording is available, a child that starts has its own recorder and transcript; its recorder closes when the child finishes, and the parent's call events link the two run IDs. The HTTP facade creates a recorder per run and continues execution if that recorder cannot be initialized.
+
+The application layer checks workflow requirements after loading the workflow. `ExecutionService.ExecuteSingleStepWithOptions` checks them before template expansion, interpolation, or step execution; the facade passes `RunStepRequest.ValidateOpts` through to that method. `InteractiveExecutor.RunWithOptions` checks them before creating execution state or prompting for a step. Both default entry points use enabled checks, while the CLI passes `SkipPlugins` when requested. A failed check returns requirement validation errors without running steps.
+
+**Pack dependency reporting:** The workflow pack CLI reads the installed manifest and the `requires` metadata from each listed workflow. It merges legacy manifest `plugins` with `requires.plugins`, with the latter taking precedence for duplicate names, then passes the requirements to the application layer's `AssessPluginRequirements`. That assessment checks AWF plugin discovery, enabled state, and version constraints through `PluginService`, and agent plugin installation through `AgentPluginRegistry`. The CLI renders satisfied entries for `workflow info` and `workflow install` in normal text mode, and warnings for unmet or unverifiable entries; `workflow update` renders only warnings. Plugin discovery is read-only for these commands. A failed metadata read or plugin status check produces an unverifiable report without blocking pack installation or update.
 
 **Future:**
 - REST API adapter
@@ -468,6 +531,8 @@ All dependencies are domain port interfaces, never infrastructure implementation
 
 Workflow execution follows a state machine pattern:
 
+`ExecutionService.executeLoopStep` sends each loop body step through `dispatchStep`, the same dispatcher used for top-level steps. The dispatcher selects command, nested loop, plugin operation, and other step executors. Loop iteration and body transitions remain in `executeLoopStep`; plugin operation execution remains in the operation path. See the [loop reference](/cli/reference/loop.md#plugin-operations-in-loop-bodies) for the user-facing behavior.
+
 1. Load initial state
 2. Execute state (step/parallel/loop)
 3. Evaluate transitions
@@ -516,6 +581,13 @@ The `WorkflowFacade` provides a single async-first entry point across all interf
 - Parses canonical `pack/workflow` format
 - Per-interface wire adapters handle format conversions (CLI identity, HTTP, ACP `:` ↔ `/`, MCP `_` ↔ `/`)
 - Validates pack manifest and loads via `PackDiscoverer` or `Repository`
+- For an HTTP run, the resolver returns the loaded pack name and installation directory to the facade. `ExecutionService` receives that context per run because `awf serve` shares one service across packs; the CLI wires a pack loader into the service at startup.
+- The HTTP execution context retains the installation directory for child calls and resume. Bare and same-pack `call_workflow` references use the parent's installation; cross-pack references select their own installation. A local fallback clears the pack context. The same per-run pack name enables pack-tier prompt and script path resolution.
+
+**Directory Validation:**
+- The facade's batch validator enumerates direct `.yaml` files and loads each workflow once from a repository scoped to the requested directory. It does not resolve those names through the project-wide repository.
+- Each loaded workflow passes to the configured `WorkflowService` with the caller's validation options. This reuses the same AWF and agent plugin registries, plugin validator provider, and non-plugin checks as named-workflow validation. `SkipPlugins` bypasses both classes of plugin requirements and plugin validators; `ValidatorTimeout` bounds plugin validation in directory mode too.
+- Loading and validation failures become per-file results, so one bad file does not prevent validation of its neighbors. The CLI renders the results before returning an aggregate failure. Prerequisite diagnostics retain their requirement paths and remediation guidance without exposing unrelated plugin configuration.
 
 **Error Mapping:**
 - Single exhaustive `StructuredError → ErrorCode` table
@@ -527,6 +599,8 @@ The `WorkflowFacade` provides a single async-first entry point across all interf
 - Synthesizes `EventInputRequired` on `Events()` channel
 - Consumer calls `RunSession.Respond(InputResponse)` to resume blocked executor
 - Handles edge cases: respond after close (non-fatal error), duplicate respond (dropped), close before respond (terminal event)
+- The HTTP facade installs a session input capability before validation. Its preflight accepts an active context, allowing conversation workflows to validate without a terminal; a read outside a bound run returns `HTTP session input is unbound` immediately. During a run, the bridge waits for a response on that execution's session, which keeps concurrent conversations separate.
+- `WorkflowService.LastValidationWarnings()` returns a copied snapshot of the latest completed MCP proxy validation check. Access is synchronized, but the snapshot is service-wide: concurrent callers cannot assume the warnings belong to their own run.
 
 ### Parallel Execution
 
@@ -605,7 +679,7 @@ The `ExpressionValidator` port interface was already defined in `internal/domain
 
 ### Architecture Enforcement (C051)
 
-Architecture constraints are enforced automatically using [go-arch-lint](https://github.com/fe3dback/go-arch-lint), configured in `.go-arch-lint.yml`. This provides AST-based validation of the full dependency graph across all layers.
+Architecture constraints are enforced automatically using [go-arch-lint](https://github.com/fe3dback/go-arch-lint), configured in `.go-arch-lint.yml`. Its scan starts at the repository root so the official `plugins/` packages are included alongside `internal/`.
 
 **Usage**:
 ```bash
@@ -617,18 +691,18 @@ make lint-arch-map   # Show component-to-package mapping
 - `lint-arch` target is integrated into `make quality` gate
 - Runs in CI via `.github/workflows/quality.yml` on every push
 - Blocks merge if violations detected
-- All dependencies checked via AST analysis (deepScan mode)
+- Component dependencies checked by the architecture linter
 
 **Configuration Structure** (`.go-arch-lint.yml`):
 
 | Section | Purpose |
 |---------|---------|
 | `version: 3` | Configuration version |
-| `workdir: internal` | Scope for component paths |
+| `workdir: .` | Scan from the repository root, including `internal/` and `plugins/` |
 | `commonVendors` | Shared libraries (all components) |
 | `commonComponents` | Shared packages (all components) |
 | `vendors` | Vendor library definitions |
-| `components` | 20 components across 4 layers |
+| `components` | Domain, application, infrastructure, interface, test utility, and official plugin packages |
 | `deps` | Dependency rules per component |
 
 **Validation Rules by Layer**:

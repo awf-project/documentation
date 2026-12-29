@@ -152,13 +152,13 @@ AWF follows the XDG Base Directory Specification for storing runtime data:
 
 | Data Type | Default Location | Environment Variable | Override Flag |
 |-----------|------------------|----------------------|---------------|
-| State files | `~/.local/share/awf/states/` | `$XDG_DATA_HOME/awf/` | `--storage-path` |
+| State files | `~/.local/share/awf/states/` | `$XDG_DATA_HOME/awf/` | `--storage` |
 | Configuration | `~/.config/awf/` | `$XDG_CONFIG_HOME/awf/` | N/A |
-| History database | `~/.local/share/awf/history.db` | `$XDG_DATA_HOME/awf/` | `--storage-path` |
+| History database | `~/.local/share/awf/history.db` | `$XDG_DATA_HOME/awf/` | `--storage` |
 
 **Custom storage path:**
 ```bash
-awf run example --storage-path /custom/path
+awf --storage /custom/path run example
 ```
 
 This will store state files in `/custom/path/states/` and history in `/custom/path/history.db`.

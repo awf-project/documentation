@@ -307,7 +307,7 @@ MCP Proxy works with all AWF agent providers:
 |----------|-----------|-------------------|-------|
 | **claude** | `--mcp-config` flag | Full control (intercept_builtins:true enforced) | MCP-only isolation guaranteed |
 | **gemini** | `gemini mcp add` temporary registration | Full control | MCP-only isolation guaranteed |
-| **codex** | `-c 'mcp_servers.awf-proxy'` | Coexistence (⚠️ see below) | Native tools remain accessible; startup warning emitted |
+| **codex** | `-c 'mcp_servers.awf-proxy'` | Coexistence (⚠️ see below) | Native tools remain accessible; with `intercept_builtins: true`, Codex uses a read-only sandbox |
 | **opencode** | Workspace `opencode.json` entry | Coexistence (⚠️ see below) | Native tools remain accessible; startup warning emitted |
 | **github_copilot** | `--additional-mcp-config @<file>` (+ `--disable-builtin-mcps` in intercept mode) | Coexistence (⚠️ see below) | Native tools remain accessible; startup warning emitted |
 | **mistral_vibe** | Temporary `VIBE_HOME/config.toml` with `[[mcp_servers]]` | Provider allowlist | Non-interactive tool workflows require `agent_profile: auto-approve` and `trust: true`; Vibe prefixes MCP tools as `<server>_<tool>` |
@@ -327,6 +327,8 @@ Codex, OpenCode and GitHub Copilot CLIs cannot fully disable their native built-
 3. Adds system prompt mitigation ("Use only MCP tools, never built-in tools")
 
 **If you need strict MCP-only isolation**, use `claude` or `openai_compatible` instead.
+
+For Codex, `intercept_builtins: true` also requires the `read-only` sandbox. AWF adds `-s read-only` when `options.sandbox` is omitted, or uses an explicit `options.sandbox: read-only` without adding a second flag. `options.sandbox: workspace-write` and `danger-full-access` fail before Codex starts in this mode. To use one of those sandbox modes with proxy tools, set `intercept_builtins: false`; native Codex tools remain available. See [Codex provider options](/cli/user-guide/agent-steps.md#codex-openai).
 
 ### Mistral Vibe Tool Names and Permissions
 
@@ -423,7 +425,7 @@ If the call fails:
 
 - **Per-step overhead**: Each step with `mcp_proxy.enable: true` spawns a subprocess (~10 MB memory) for stdio providers (Claude, Gemini, Codex, OpenCode). The subprocess is cleaned up when the step completes.
 - **Tool call latency**: MCP tool calls add ~50ms overhead (process communication) compared to direct agent calls. This is negligible for most workflows.
-- **Tracing cost**: OTel spans and structured logging have zero cost when no telemetry exporter is configured (default behavior).
+- **Tracing cost**: No OTLP exporter is initialized when the CLI flag, project config, and endpoint environment variables provide no endpoint.
 
 ## Troubleshooting
 
@@ -514,7 +516,7 @@ Run with tracing enabled:
 ```bash
 awf run code-review-with-tracing \
   --input file=src/main.go \
-  --otel-exporter otlp \
+  --otel-exporter localhost:4317 \
   --otel-service-name my-workflow
 ```
 

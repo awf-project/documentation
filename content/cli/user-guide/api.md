@@ -38,7 +38,12 @@ awf serve --port 8080
 
 # Bind to all interfaces (use at your own risk in production)
 awf serve --host 0.0.0.0 --port 8080
+
+# Store execution state, history, and transcripts in a chosen directory
+awf --storage ./awf-data serve
 ```
+
+The server honors the root `--storage` flag. Its transcript files are under `<storage>/transcripts/`. Served agent steps can resolve configured roles and use the MCP tool proxy; plugin events are published when the plugin system is available. Pack child calls use the parent run's pack context. Concurrent HTTP executions keep their pack context, conversation replies, state, and transcripts separate.
 
 Once running:
 - **Swagger UI**: `http://localhost:2511/docs`
@@ -240,6 +245,8 @@ curl -X POST http://localhost:2511/api/workflows/local/code-review/run \
 
 The workflow begins execution asynchronously. Use the `execution_id` to monitor progress via the events endpoint or polling.
 
+Conversation workflows (`mode: conversation`) can also run through `awf serve`. Each execution waits for its own replies; a response sent to one execution does not advance another. Start the workflow with the usual `inputs` object, then use its `execution_id` with the events and respond routes below. Workflows that previously failed HTTP validation with `interactive_input_required` need no workflow change.
+
 #### Run workflow (pack)
 
 ```http
@@ -269,6 +276,8 @@ curl -X POST http://localhost:2511/api/workflows/speckit/specify/run \
   }
 }
 ```
+
+For a pack workflow started through `awf serve`, a bare `call_workflow` target such as `helper` is loaded from the same pack installation as the parent. A qualified target such as `other-pack/helper` uses the named pack. The run also uses the pack tier when resolving `{{.awf.prompts_dir}}` and `{{.awf.scripts_dir}}`. See [pack workflow resolution](/cli/user-guide/workflow-syntax.md#pack-workflow-resolution) for the call syntax. API runs that previously failed with `pack workflow loader not configured` need no request or workflow changes.
 
 **Error (404 Not Found):**
 ```json
@@ -346,6 +355,19 @@ GET /api/executions/{id}
 }
 ```
 
+#### Respond to an interactive execution
+
+When a conversation emits `input.required`, send the next message to that execution's ID:
+
+```http
+POST /api/executions/{id}/respond
+Content-Type: application/json
+
+{"response":{"PromptID":"","Value":"Summarize the changes."}}
+```
+
+For conversation turns, leave `PromptID` empty and put your reply in `Value`. A successful response is **204 No Content**. Send `{"response":{"PromptID":"","Value":""}}` to end the conversation. The workflow can then emit `workflow.completed` and reach `completed` status. Keep the execution ID from the run response for every turn, especially when several conversations are active.
+
 #### Cancel execution
 
 ```http
@@ -413,7 +435,7 @@ data: {"kind":"step.failed","run_id":"run-123","seq":4,"status":"failed","step":
 data: {"kind":"workflow.failed","run_id":"run-123","seq":5,"status":"failed","error":"workflow failed"}
 ```
 
-Each frame carries a JSON `kind` in its `data` line. The stream omits an `event:` line. `cost_usd` is an optional number in USD: it contains the sum of provider-reported costs for the current agent step, including costs reported before a failure. A reported zero appears as `0`; no usable reported amount leaves the field absent. Resumed conversations exclude earlier steps' costs. The persisted state and [`step.completed` transcript entry](/cli/reference/transcript-schema.md#steppayload) carry the same step total; a failed step is projected as `step.failed` in SSE.
+Each frame carries a JSON `kind` in its `data` line. The stream omits an `event:` line. `cost_usd` is an optional number in USD: it contains the sum of usable provider-reported costs for the current agent step. Some providers retain costs reported before failure; Claude discards usage and cost from a failed CLI command. A reported zero appears as `0`; no usable reported amount leaves the field absent. Resumed conversations exclude earlier steps' costs. The persisted state and [`step.completed` transcript entry](/cli/reference/transcript-schema.md#steppayload) carry the same step total; a failed step is projected as `step.failed` in SSE.
 
 **Event types:**
 
@@ -422,6 +444,7 @@ Each frame carries a JSON `kind` in its `data` line. The stream omits an `event:
 | `step.started` | Step execution began | `kind`, `run_id`, `seq`, `step`, `status` |
 | `step.completed` | Step finished successfully | `kind`, `run_id`, `seq`, `step`, `status`, optional `cost_usd` |
 | `step.failed` | Step execution failed | `kind`, `run_id`, `seq`, `step`, `status`, `error`, optional `cost_usd` |
+| `input.required` | An interactive execution is waiting for a response | `kind`, `run_id` |
 | `workflow.completed` | Workflow completed | `kind`, `run_id`, `seq`, `status` |
 | `workflow.failed` | Workflow failed or cancelled | `kind`, `run_id`, `seq`, `status`, `error` |
 
@@ -668,8 +691,8 @@ The server listens for SIGINT and SIGTERM signals. On shutdown:
 
 1. New requests return `503 Service Unavailable`
 2. Active SSE streams are drained (30-second timeout)
-3. Running workflows continue execution (separate from the HTTP server)
-4. Server exits cleanly
+3. Active executions receive cancellation; runs still marked active are recorded as interrupted
+4. Execution resources are closed, then the server exits
 
 To stop the server:
 ```bash

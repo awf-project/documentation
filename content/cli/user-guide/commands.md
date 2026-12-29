@@ -18,7 +18,11 @@ aliases: ["/cli/docs/user-guide/cli-commands/"]
 | `awf list prompts` | List available prompt files |
 | `awf status <id>` | Show execution status |
 | `awf tui` | Open interactive terminal user interface |
-| `awf validate <workflow>` | Validate workflow syntax |
+| `awf validate <workflow>` | Validate a workflow definition and its prerequisites |
+| `awf schema list` | List bundled workflow schema versions and digests |
+| `awf schema get <version>` | Read an exact workflow schema and live plugin operation metadata |
+| `awf schema catalog <version>` | Read step and field metadata; optionally inspect installed or live plugins |
+| `awf migrate <workflow>` | Preview a schema migration; write only with a matching source revision |
 | `awf diagram <workflow>` | Generate workflow diagram (DOT format) |
 | `awf error [code]` | Look up error code documentation |
 | `awf history` | Show workflow execution history |
@@ -77,6 +81,14 @@ awf status abc123 -f json
 WORKFLOW_ID=$(awf run deploy -f quiet)
 awf status $WORKFLOW_ID -f quiet
 ```
+
+---
+
+## awf schema and awf migrate
+
+Use `awf schema list` to see bundled schema versions, `awf schema get <version>` to inspect an exact core artifact and live plugin operation metadata, and `awf schema catalog <version>` to inspect authorable steps and fields. The catalog always emits JSON. Add `--installed` for static installed-plugin forms or `--environment` to initialize enabled plugins and probe local providers.
+
+`awf migrate <workflow>` previews a migration to the newest bundled schema. Use `--to <version>` to choose another target. The JSON preview includes a `source_revision`, draft, diff, and diagnostics. Pass `--write --source-revision <revision>` only after reviewing the preview; a changed file causes a stale-revision error. `--diagnostics-json` emits structured diagnostics on preview errors while keeping the failing exit status. See [workflow schemas and migration](/cli/user-guide/workflow-schemas.md) for examples and historical behavior.
 
 ---
 
@@ -164,9 +176,10 @@ awf run <workflow> [flags]
 | `--dry-run` | Show execution plan without running commands |
 | `--interactive` | Enable step-by-step mode with prompts |
 | `--breakpoint, -b` | Pause only at specific steps (requires --interactive) |
-| `--skip-plugins` | Skip plugin step type resolution (fails if workflow uses custom step types) |
-| `--otel-exporter` | OTLP gRPC endpoint for distributed tracing (e.g., `localhost:4317`); overrides `telemetry.exporter` in `.awf/config.yaml`; omit to use project config or disable |
-| `--otel-service-name` | OpenTelemetry service name resource attribute (default: `awf`); overrides `telemetry.service_name` in `.awf/config.yaml` |
+| `--skip-plugins` | Skip AWF and agent plugin prerequisite checks and plugin initialization; plugin-backed operations and custom step types remain unavailable |
+| `--otel-exporter` | OTLP gRPC endpoint for distributed tracing (e.g., `localhost:4317`); an omitted flag uses `telemetry.exporter`, then `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, then `OTEL_EXPORTER_OTLP_ENDPOINT`. Tracing is disabled if all are empty. |
+| `--otel-service-name` | OpenTelemetry service name resource attribute; an omitted flag uses `telemetry.service_name`, then `OTEL_SERVICE_NAME`, then `awf` (the displayed flag default). |
+| `--otel-profile` | OpenTelemetry export profile: `minimal` or empty (existing export). An omitted flag uses `telemetry.profile`; an explicitly empty flag overrides the project profile. Unsupported values fail as user input errors. See [minimal profile export](/cli/user-guide/tracing.md#minimal-profile-export). |
 
 ### Output Modes
 
@@ -176,7 +189,13 @@ awf run <workflow> [flags]
 | `streaming` | Real-time output with [OUT]/[ERR] prefixes; for agent steps, displays human-readable text (or raw NDJSON if `output_format: json`) |
 | `buffered` | Show output after each step completes; for agent steps, displays filtered text in post-execution summary (or raw NDJSON if `output_format: json`) |
 
+External operations and custom step types can also emit live stdout and stderr when their plugin implements the optional streaming service. `streaming` displays complete lines as they arrive; `buffered` displays them when the step ends. A final fragment without a newline is displayed at step completion. Each stream has a `[OUT]` or `[ERR]` prefix. Older plugins continue to execute through the unary service and return their result without live output. See the [Docker plugin](/cli/plugins/docker.md#output-and-failures) for an example.
+
 **Note:** For agent steps, the `output_format` field controls display filtering: `text` or omitted (default) shows human-readable output; `json` shows raw NDJSON. See [Output Formatting](/cli/user-guide/agent-steps.md#output-formatting) for details.
+
+With `-f json`, `awf run` writes one result object to stdout after the session finishes. It contains `workflow_id`, `status` (`completed` or `failed`), and `duration_ms`; a failed session also includes `error` and retains a non-zero process exit status. Step progress is omitted from stdout. Interactive prompts go to stderr, so a response entered on stdin does not corrupt the JSON result. If the run is rejected before a session exists, AWF writes an error response to stderr instead of a run result.
+
+Earlier versions could mix progress text with `awf run -f json` output. Scripts that parsed those lines should read the final JSON result from stdout and use stderr for prompts or pre-session errors.
 
 ### Execution Summary
 
@@ -223,12 +242,24 @@ awf run deploy --interactive --breakpoint build,deploy
 # Execute single step with mocked dependencies
 awf run deploy --step deploy_step --mock states.build.Output="build-123"
 
+# Bypass declared plugin prerequisites for a step that needs no plugins
+awf run deploy --step build --skip-plugins
+
 # Enable distributed tracing via CLI flags (or configure in .awf/config.yaml)
 awf run deploy --otel-exporter=localhost:4317 --otel-service-name=my-app
+
+# Enable tracing without project configuration or flags
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 OTEL_SERVICE_NAME=my-app awf run deploy
 
 # View workflow help with input parameters
 awf run deploy --help
 ```
+
+### Plugin prerequisites in targeted and interactive runs
+
+`awf run` checks the workflow's `requires.plugins` and `requires.agent_plugins` declarations before starting a targeted step (`--step`) or an interactive run (`--interactive`). A missing or disabled AWF plugin, a missing Claude plugin, or an unreadable Claude plugin registry stops execution before command or hook execution. Interactive mode does not prompt for a step or save running state when this check fails. The error identifies the requirement path, such as `requires.plugins.nexus` or `requires.agent_plugins.claude`; missing-plugin errors provide installation or enablement guidance. The CLI exits with code `3` for an unmet prerequisite.
+
+Previously, `--step` and `--interactive` could start even when a declared prerequisite was unavailable. Install and enable the required plugins before running those modes. For a workflow whose selected steps need no plugins, `--skip-plugins` bypasses both classes of requirement checks. It also leaves plugin-backed operations and custom step types unavailable, so it cannot make a step that uses them run without its plugin. See [Requirements](/cli/user-guide/workflow-syntax.md#requirements) for declaration syntax.
 
 ### Running Pack Workflows
 
@@ -441,7 +472,7 @@ When running with `--interactive`, you can choose at each step:
 
 ## awf resume
 
-Resume an interrupted workflow. Saved inputs and completed step results are restored automatically; `--input` overrides individual saved values. Checkpoints written by the metadata-only persistence implementation lack those values and may require inputs to be supplied again and prerequisite steps to be replayed.
+Resume a failed, cancelled, or interrupted workflow. Saved inputs and completed step results are restored automatically; `--input` overrides individual saved values. Checkpoints written by the metadata-only persistence implementation lack those values and may require inputs to be supplied again and prerequisite steps to be replayed.
 
 ```bash
 awf resume [workflow-id] [flags]
@@ -455,6 +486,9 @@ awf resume [workflow-id] [flags]
 | `--from` | Resume from step: `current` (default), `previous` (last completed step), or explicit `<step-name>` |
 | `--input, -i` | Override input parameter on resume (key=value) |
 | `--output, -o` | Output mode: silent (default), streaming, buffered |
+| `--otel-profile` | OpenTelemetry export profile: `minimal` or empty (existing export). Overrides the current project `telemetry.profile`; the choice is not saved with the workflow. |
+
+With `-f json`, `awf resume` also writes a single result object after the attempt finishes, using the same `workflow_id`, `status`, `duration_ms`, and optional `error` fields as `awf run`. A failed attempt retains a non-zero process exit status. See [distributed tracing](/cli/user-guide/tracing.md#span-structure) for the attempt IDs exported with resumed spans.
 
 ### `--from` Flag Values
 
@@ -470,6 +504,12 @@ When using `--from previous` or `--from <step-name>`:
 - All step states completed after the target step are removed from execution history
 - The workflow re-executes from the target step with the cleaned state
 - Interpolation references to cleaned steps (e.g., `{{states.removed_step.output}}`) will fail with "unknown state"
+
+### Result of a Resumed Attempt
+
+When AWF allocates a resumed history attempt, it starts that attempt with exit code `0`; the earlier attempt keeps its recorded status and exit code. If the resumed workflow succeeds, its new history record is `completed` with code `0`, and its audit completion is `success` with code `0`. If it fails again, the new attempt records its own failure code. For example, a command that fails with code `7` and then fails with code `17` leaves separate `failed/7` and `failed/17` history records. The CLI can still return process exit code `3` for a command failure; use the history or audit record to inspect the command's code.
+
+This corrects new resumed attempts only. Existing history and audit records are not rewritten, and no workflow or storage migration is needed. See [Audit Trail](/cli/user-guide/audit-trail.md#completion-status-and-exit-codes) for the corresponding completion records.
 
 ### Examples
 
@@ -632,13 +672,15 @@ The server generates an auto-synced OpenAPI 3.1 specification served at `/openap
 
 Default binding is `127.0.0.1:2511` (localhost only) — use `--host 0.0.0.0` at your own risk in production without authentication.
 
+The root `--storage` flag also applies to `serve`. The server stores execution state, history, and transcripts under that directory. For example, `awf --storage ./awf-data serve` writes transcripts to `./awf-data/transcripts/`. A served workflow uses the same agent roles, MCP tool proxy, plugin event publishing, and pack child-workflow resolution as `awf run` and `awf resume`.
+
 ### Graceful Shutdown
 
 The server listens for SIGINT (Ctrl+C) and SIGTERM signals. On shutdown:
 1. New HTTP requests return 503
 2. Active SSE streams drain within 30 seconds
-3. Running workflows continue (separate from the HTTP server lifecycle)
-4. Server exits cleanly
+3. Active executions receive cancellation; runs still marked active are recorded as interrupted
+4. Execution resources are closed, then the server exits
 
 ### Examples
 
@@ -784,17 +826,19 @@ awf tui
 
 ## awf validate
 
-Validate workflow syntax without executing.
+Validate a workflow definition without executing it. By default, validation also checks the workflow's AWF and Claude plugin requirements.
 
 ```bash
 awf validate <workflow> [flags]
+awf validate --dir <directory> [flags]
 ```
 
 ### Flags
 
 | Flag | Description |
 |------|-------------|
-| `--skip-plugins` | Skip plugin validators |
+| `--dir` | Validate `.yaml` workflows directly in this directory (non-recursive) |
+| `--skip-plugins` | Skip AWF and agent plugin requirements and plugin validators; other validation still runs |
 | `--validator-timeout` | Per-plugin validation timeout (default `5s`, e.g., `10s`, `2m`) |
 
 ### Validates
@@ -809,7 +853,16 @@ awf validate <workflow> [flags]
 - Agent provider availability and non-interactive readiness when the provider can be resolved
 - Interactive input requirements for conversation steps
 - Parallel strategy valid
+- Required AWF and Claude plugins declared in `requires` (unless `--skip-plugins` is set)
 - Plugin validators (custom rules from enabled validator plugins, skipped with `--skip-plugins`)
+
+For `notifier.*` operations, validation uses the installed and enabled [Notifier plugin](/cli/plugins/notifier.md)'s schema and configured defaults. Without that plugin, the operations are unknown. `--skip-plugins` also reports them as unknown; there is no built-in Notifier schema. Adapter availability and delegation permissions are checked when the operation runs.
+
+For `tracker.*` operations, validation likewise requires the installed and enabled [Tracker plugin](/cli/plugins/tracker.md). With `--skip-plugins`, AWF reports these operations as unknown. Validation does not execute the tracker adapter; its availability and delegation permission are checked during the run.
+
+With `--dir`, AWF validates each direct `.yaml` file through the same workflow validation service used for a single workflow. A missing or disabled AWF plugin produces a `requires.plugins.<name>` diagnostic with install and enable guidance. A missing Claude plugin produces a `requires.agent_plugins.claude` diagnostic with an install command. AWF reports every discovered workflow, including valid neighbors and files that fail to load or parse, then fails the command if any workflow is invalid. The plugin validator timeout also applies in directory mode.
+
+Earlier versions did not check plugin prerequisites or run plugin validators for `--dir`. CI jobs that relied on that behavior can add `--skip-plugins`; syntax and other non-plugin checks still run. The same flag now skips both AWF and agent plugin requirements for single-workflow and directory validation. See [Requirements](/cli/user-guide/workflow-syntax.md#requirements) for the workflow fields.
 
 ### Examples
 
@@ -820,8 +873,11 @@ awf validate deploy
 # Validate with verbose output
 awf validate deploy --verbose
 
-# Skip plugin validators
+# Skip plugin requirements and validators
 awf validate deploy --skip-plugins
+
+# Check all direct YAML workflows, including plugin requirements
+awf validate --dir .awf/workflows
 
 # Custom validator timeout
 awf validate deploy --validator-timeout 10s
@@ -1062,17 +1118,17 @@ awf plugin init <name> [flags]
 
 | Flag | Description |
 |------|-------------|
-| `--kind` | Plugin scaffold kind. The MVP supports `operation` only; omitted means `operation` |
+| `--kind` | Scaffold kind: `operation` or `canonical-port`. Omitted means `operation` |
 | `--output` | Output directory. Defaults to `<name>` |
 | `--force` | Overwrite generated files that already exist |
 
 ### Description
 
-Generates a Go operation plugin repository with `go.mod`, `main.go`, tests, `plugin.yaml`, `README.md`, `Makefile`, `examples/demo.yaml`, and a GitHub Actions release workflow.
+Generates a Go plugin repository with `go.mod`, `main.go`, tests, `plugin.yaml`, `README.md`, `Makefile`, `examples/demo.yaml`, and a GitHub Actions release workflow.
 
 The command treats `<name>` as the distribution name used for the repository, binary, directory, and release assets. The runtime plugin id is derived by stripping the `awf-plugin-` prefix, so `awf-plugin-example` creates a manifest named `example` and workflow operations use `example.echo`.
 
-`kind` selects the scaffold shape. Runtime `capabilities` stay in `plugin.yaml`; the generated operation scaffold advertises `operations`. Future scaffold kinds such as `canonical-port`, `adapter`, `direct-integration`, `hybrid`, `validator`, `step-type`, `event-listener`, and `full` are listed in help output but return unsupported-kind errors until implemented.
+`kind` selects the scaffold shape. Both generated manifests advertise the `operations` capability. The default `operation` scaffold exposes `example.echo`; `canonical-port` generates a backend-neutral `send` contract with an injected adapter and an offline mock. For `awf-plugin-alerts`, the host exposes its local `send` as `alerts.send`. The generated plugin does not discover or select a backend. See [Build Your First Plugin](/cli/getting-started/first-plugin.md#try-the-canonical-port-scaffold) for its input and error contract.
 
 ### Examples
 
@@ -1082,6 +1138,9 @@ awf plugin init awf-plugin-example --kind operation
 
 # Use the default operation kind
 awf plugin init awf-plugin-example
+
+# Create a notification port backed by an offline mock
+awf plugin init awf-plugin-alerts --kind canonical-port
 
 # Write to a custom directory
 awf plugin init awf-plugin-example --output /tmp/awf-plugin-example
@@ -1108,9 +1167,11 @@ awf run examples/demo.yaml
 | Error | Cause |
 |-------|-------|
 | `required-prefix` | Name does not start with `awf-plugin-` |
-| `unsupported-kind` | `--kind` is not `operation` |
-| `single-kind` | Multiple or comma-separated `--kind` values were provided |
+| `unsupported-kind` | `--kind` is neither `operation` nor `canonical-port` |
+| `single-kind` | Multiple or comma-separated `--kind` values were provided; choose one kind |
 | `already exists` | A generated file exists and `--force` was not provided |
+
+Invalid `--kind` values return `USER.INPUT.VALIDATION_FAILED` before the output directory is created. For example, `--kind adapter` is unsupported; `--kind operation --kind canonical-port` and `--kind operation,canonical-port` violate `single-kind`.
 
 ---
 
@@ -1190,14 +1251,19 @@ awf plugin install <owner/repo[@version]> [flags]
 |------|-------------|
 | `--pre-release` | Include pre-release versions (alpha, beta, rc) |
 | `--force` | Overwrite existing installation |
+| `--global` | Install in `$XDG_DATA_HOME/awf/plugins/` (default `~/.local/share/awf/plugins/`) |
 
 ### Description
 
-Downloads the latest compatible release from the GitHub repository, verifies the SHA-256 checksum, extracts the `.tar.gz` archive, validates the plugin manifest, and installs atomically. The plugin is enabled automatically after installation.
+Downloads the latest compatible release from the GitHub repository, verifies the SHA-256 checksum, extracts the `.tar.gz` archive, validates the plugin manifest, and installs atomically. A newly installed plugin is enabled by default; reinstalling preserves its existing enabled state.
 
 Explicit versions use `owner/repo@version` syntax and must be exact SemVer values. Both `1.2.3` and `v1.2.3` are accepted; ranges such as `>=1.0.0` are rejected.
 
 Release assets must follow the naming convention: `awf-plugin-<name>_<version>_<os>_<arch>.tar.gz` with a corresponding `checksums.txt` file.
+
+Without `--global`, a configured plugin directory takes precedence. Otherwise AWF selects the first existing root, checking `.awf/plugins/` before the global directory; if neither exists, it creates `.awf/plugins/`. `--global` always uses the XDG global directory, even when `AWF_PLUGINS_PATH` is set. That variable controls runtime discovery, so an override that excludes the global root can prevent a globally installed plugin from loading. A local copy takes precedence over a global copy of the same name. `--force` replaces only the selected installation.
+
+Installation stages and validates the plugin before publication. Recoverable failures before commit restore the previous copy and state. If cleanup fails after commit, the command reports that installation succeeded but cleanup needs attention. Successful text output includes version, scope, destination, and enabled state. JSON output contains `plugin`, `version`, `scope`, `destination`, and `enabled`; quiet output contains only the destination path.
 
 ### Examples
 
@@ -1213,6 +1279,9 @@ awf plugin install myorg/awf-plugin-jira --pre-release
 
 # Force reinstall over existing
 awf plugin install myorg/awf-plugin-jira --force
+
+# Install for use across projects
+awf plugin install myorg/awf-plugin-jira --global
 ```
 
 ### Errors
@@ -1223,7 +1292,10 @@ awf plugin install myorg/awf-plugin-jira --force
 | `invalid format: expected owner/repo` | Missing owner or repo component |
 | `already installed` | Plugin exists (use `--force` to overwrite) |
 | `checksum mismatch` | Downloaded archive failed SHA-256 verification |
-| `no compatible asset` | No release asset matches the current platform |
+| `plugin release does not contain a compatible asset` | No release asset matches the current platform |
+| `failed to prepare plugin installation directory` | Selected destination cannot be created; AWF does not switch roots |
+| `failed to reload plugin state` | Existing plugin state cannot be read safely; installation is not finalized |
+| `plugin installed; post-install cleanup requires attention` | Installation committed, but transaction cleanup failed |
 
 ---
 
@@ -1250,6 +1322,8 @@ awf plugin update [plugin-name] [flags]
 ### Description
 
 Fetches the latest release from the plugin's source repository and performs an atomic replacement. Built-in plugins cannot be updated. Requires either a plugin name or the `--all` flag.
+
+For a name present in more than one discovery root, the first discovered installation is updated. Its checksum is updated independently of other copies.
 
 ### Examples
 
@@ -1298,10 +1372,12 @@ Verifies that installed plugin binaries have not been modified or corrupted by c
 **Without arguments:** Verifies all installed plugins.
 
 **With plugin names:** Verifies only the named plugins.
+For each name, AWF selects the first discovered installation. Without names, it checks installed copies in the discovery roots, including copies with the same name.
 
 **Without `--update`:** Read-only verification; reports pass/fail/missing status.
 
 **With `--update`:** Recomputes checksums for the named plugins and updates the stored values. Useful for locally-built or manually installed plugins.
+The checksum is stored for the selected installation path, so updating a local copy does not approve a different global binary. Historical name-only checksums remain readable. An unreadable or malformed plugin state file causes the command to fail instead of treating existing checksums as absent.
 
 ### Output
 
@@ -1369,6 +1445,8 @@ awf plugin remove <plugin-name> [flags]
 ### Description
 
 Removes the plugin binary and manifest from the plugins directory. Plugin state is also cleared unless `--keep-data` is specified. Built-in plugins cannot be removed — use `awf plugin disable` instead.
+
+For a name present in more than one discovery root, removal targets the first discovered installation. Its checksum is removed while other copies and shared plugin settings remain available.
 
 ### Examples
 
@@ -1561,9 +1639,7 @@ awf workflow info <pack-name>
 
 ### Description
 
-Shows manifest fields (name, version, description, author, license), workflow list, plugin install status with actionable install commands, and embedded README content. Searches local then global workflow-packs directories.
-
-Plugin dependency warnings are emitted to stderr when the pack declares required plugins.
+Shows manifest fields (name, version, description, author, license), workflow list, dependency status, and embedded README content. Searches local then global workflow-packs directories. The report includes pack-level dependencies and requirements declared by each listed workflow. In normal text mode, satisfied dependencies go to stdout; absent, disabled, incompatible, and unverifiable dependencies go to stderr with appropriate advice. Quiet and non-text output modes omit satisfied dependency lines. See [Plugin Dependencies](/cli/user-guide/workflow-packs.md#plugin-dependencies) for status meanings and migration from the earlier warnings.
 
 ### Examples
 
@@ -1609,6 +1685,8 @@ Loads the pack's `state.json` to find the source repository, fetches the latest 
 
 After a successful update, `state.json` is written with the new version and an `updated_at` timestamp.
 
+After updating a pack, or when it is already current, AWF writes only unmet or unverifiable dependency warnings to stderr. `--all` identifies the pack in each warning. The report does not alter plugin state or make the update fail because of a dependency warning. See [Plugin Dependencies](/cli/user-guide/workflow-packs.md#plugin-dependencies).
+
 ### Examples
 
 ```bash
@@ -1623,7 +1701,7 @@ awf workflow update --all
 
 ```
 # When newer version exists
-Updated speckit to version 1.3.0
+Updated speckit from 1.2.0 to 1.3.0
 
 # When already at latest
 speckit is already at the latest version (1.2.0)
@@ -1688,7 +1766,7 @@ Release assets must include a single `.tar.gz` archive (e.g., `awf-workflow-<nam
 - **Global** (`--global`): `~/.local/share/awf/workflow-packs/<name>/` (user-level, applies to all projects)
 
 **Plugin dependencies:**
-If the manifest declares required plugins via the `plugins:` field, warnings are emitted during installation (non-blocking). Install missing plugins separately with `awf plugin install`.
+After installation, AWF reports the status of pack-level `plugins` and `requires` entries and each listed workflow's `requires` entries. Satisfied dependencies go to stdout in normal text mode; unmet or unverifiable dependencies go to stderr. Only absent plugins receive an install command. These reports do not block installation or change plugin state. See [Plugin Dependencies](/cli/user-guide/workflow-packs.md#plugin-dependencies) for examples and migration guidance.
 
 ### Examples
 

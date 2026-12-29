@@ -10,6 +10,14 @@ from urllib.parse import unquote, urljoin, urlsplit
 PUBLIC = Path(__file__).resolve().parents[1] / "public"
 BASE = "https://docs.awf-project.ai/"
 LEGACY = re.compile(r"^/(cli|tower|zpm|ztick)/docs(?:/|$)")
+# CLI still publishes new material in docs/, including other plugin guides.
+RETIRED_SOURCE = re.compile(
+    r"^/awf-project/(?:"
+    r"zpm/(?:blob|tree)/main/docs/|"
+    r"cli/(?:blob|tree)/main/(?:site/content/blog/|docs/(?:"
+    r"ADR/|development/|getting-started/|reference/|user-guide/|"
+    r"README\.md$|plugins/notifier\.md$)))"
+)
 # The main AWF website also links to the historical forms of these routes.
 ENTRY_POINTS = (
     "/cli/", "/tower/", "/zpm/", "/ztick/",
@@ -62,8 +70,7 @@ def main():
                 errors["Redirect outside production site"].add(source)
         for link in page.links:
             url = urlsplit(urljoin(urljoin(BASE, source), link))
-            if url.netloc == "github.com" and url.path.startswith((
-                    "/awf-project/zpm/blob/main/docs/", "/awf-project/zpm/tree/main/docs/")):
+            if url.netloc == "github.com" and RETIRED_SOURCE.match(unquote(url.path)):
                 errors[source].add(link)
             if url.netloc != urlsplit(BASE).netloc:
                 continue

@@ -11,6 +11,8 @@ Automatically retry failed steps with configurable backoff strategies and exit c
 
 AWF provides built-in retry functionality for steps and agent calls. When a step fails, you can configure AWF to automatically retry with exponential, linear, or constant backoff delays.
 
+For command steps, AWF emits a `step.retrying` plugin event after the backoff wait completes and before the next attempt. Cancelling during the wait leaves the failed attempt recorded but emits no retry event or span for an attempt that did not start. Each command attempt has its own `shell.execute` span; the [tracing guide](/cli/user-guide/tracing.md) explains how to correlate those spans with retry events.
+
 **Common use cases:**
 - Transient network errors (429, 502, 503 responses)
 - Intermittent service failures

@@ -45,8 +45,8 @@ Open an issue with:
 
 ```bash
 # Clone your fork
-git clone https://github.com/your-username/gustave.git
-cd gustave
+git clone https://github.com/your-username/cli.git
+cd cli
 
 # Install dependencies
 go mod download
@@ -56,6 +56,9 @@ make build
 
 # Run tests
 make test
+
+# Format code
+make format
 
 # Run linter
 make lint
@@ -98,8 +101,8 @@ All pull requests must pass code quality checks before merge. See [Code Quality 
    - 17 linters enforce Go best practices, security, and architecture rules
    - Use `make fix` to auto-fix issues where possible
 
-2. **Formatting**: `make fmt` must pass
-   - Uses gofumpt (stricter than gofmt) for consistent formatting
+2. **Formatting**: Run `make format` before committing
+   - Runs `golangci-lint fmt` with the configured gofumpt and goimports rules
 
 3. **Vetting**: `make vet` must pass
    - Official Go analyzer catches suspicious constructs
@@ -175,14 +178,21 @@ tests/             # Integration tests
 
 ## Dependency Updates
 
-AWF uses [Renovate](https://www.renovatebot.com/) for automated dependency updates. When reviewing Renovate pull requests:
+AWF uses [Renovate](https://www.renovatebot.com/) for automated dependency updates. The repository extends `config:recommended` without local package grouping, scheduling, automerge, or pull request concurrency overrides. When reviewing Renovate pull requests:
 
-1. **Automerge-eligible PRs** (minor/patch with passing CI): These merge automatically
-2. **Major version updates**: Review the changelog and test locally before approving
-3. **CI failures**: Investigate if the failure is dependency-related or a flaky test
-4. **Questions**: See [Renovate configuration](https://github.com/awf-project/cli/blob/main/renovate.json) for more details
+1. **Version updates**: Review the changelog and test locally before approving
+2. **CI failures**: Investigate whether the failure is dependency-related or a flaky test
+3. **Configuration**: See [Renovate configuration](https://github.com/awf-project/cli/blob/main/renovate.json) for the current preset
 
 To temporarily stop updates, comment `@renovatebot stop` on a Renovate PR. To resume, comment `@renovatebot start`.
+
+## CLI Documentation Workflow
+
+Guide and ADR changes for the CLI belong in the shared [AWF documentation portal](https://github.com/awf-project/documentation), under `content/cli/`. The CLI repository's `.awf/workflows/project-documentation.yaml` delegates this work to `hugo-product-documentation` with `product: cli`.
+
+The workflow requires `issue` (a numeric ID or an uppercase `F`, `B`, `C`, or `D` followed by three digits, such as `F123`) and `kind` (`guides` or `adr`). Invalid values fail input validation. The optional `feature_state` input defaults to an empty string; the delegation does not pass it to the shared workflow. A successful call ends in `done`; a failed call ends in `failed`.
+
+The repository's `.awf.yaml` sets `log_level: info` for its AWF runs. If you previously relied on this checkout's `debug` setting, set the log level explicitly when you need debug output.
 
 ## Review Process
 

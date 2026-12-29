@@ -47,6 +47,22 @@ Each category maps to a specific exit code:
 
 User-facing input and configuration errors.
 
+### Schema errors
+
+The schema commands and migration use these `USER.SCHEMA.*` codes (exit 1):
+
+| Code suffix | Meaning | Next step |
+| --- | --- | --- |
+| `INVALID_REFERENCE` | Missing or malformed `schema.id` or `schema.version` | Supply both fields with a valid semantic schema version. |
+| `UNSUPPORTED_VERSION` | The declared schema is not bundled with this CLI | Use a supported CLI or schema version. |
+| `AMBIGUOUS_VERSION` | An undeclared workflow matches several schemas | Declare the verified source version before migration. |
+| `MIGRATION_UNAVAILABLE` | No path connects source and target | Choose a supported target with a migration path. |
+| `MANUAL_RESOLUTION_REQUIRED` | A migration would need a behavioral decision | Review the diagnostic path and edit the source before retrying. |
+| `PLUGIN_METADATA_MISSING`, `PLUGIN_METADATA_INVALID`, `PLUGIN_METADATA_INCOMPATIBLE` | Required plugin metadata cannot be used | Check installation, manifest, and supported schema version. |
+| `STALE_REVISION` | The source changed after preview | Preview again and use its new revision. |
+
+Use `awf migrate <workflow> --diagnostics-json` to receive structured diagnostics on preview failures. See [workflow schemas and migration](/cli/user-guide/workflow-schemas.md).
+
 ### USER.INPUT.MISSING_FILE
 
 **Description:** The specified file was not found at the given path.
@@ -426,6 +442,27 @@ awf run my-workflow
 ```
 
 **Related codes:** `EXECUTION.COMMAND.FAILED`
+
+---
+
+### Plugin Operation Delegation
+
+Delegation failures use the `EXECUTION` category (exit code 3). The SDK returns an `*sdk.DelegationError` whose `Code` has the same value as the host error code. Error messages omit operation inputs, manifest allow rules, and private transport details. A target operation that returns an unsuccessful `OperationResult` is an operation result, not a delegation routing error.
+
+| Code | Meaning | Check |
+|------|---------|-------|
+| `EXECUTION.PLUGIN.DELEGATION_INVALID_REQUEST` | Invalid qualified operation or input encoding | Use `<plugin>.<operation>` and JSON-compatible inputs. |
+| `EXECUTION.PLUGIN.DELEGATION_SCOPE_INVALID` | Missing, expired, or caller-mismatched execution scope | Call from the `HandleOperation` context; do not retain it after the handler returns. |
+| `EXECUTION.PLUGIN.DELEGATION_TARGET_MISSING` | Target plugin is not registered | Install the target and verify its manifest name. |
+| `EXECUTION.PLUGIN.DISABLED` | Target plugin is disabled | Enable the target plugin. |
+| `EXECUTION.PLUGIN.DELEGATION_OPERATION_UNKNOWN` | Live target does not advertise the requested operation | Check its advertised operation name. |
+| `EXECUTION.PLUGIN.DELEGATION_DENIED` | Calling plugin lacks the capability or exact allow rule | Add `delegation` and the target operation to the caller's manifest. |
+| `EXECUTION.PLUGIN.DELEGATION_CYCLE` | The chain would revisit a plugin | Remove the recursive call, including calls back to the original plugin. |
+| `EXECUTION.PLUGIN.DELEGATION_CANCELED` | The call context was canceled | Check the calling workflow or plugin's cancellation. |
+| `EXECUTION.PLUGIN.DELEGATION_DEADLINE_EXCEEDED` | The call deadline expired | Check the caller's deadline and target execution time. |
+| `EXECUTION.PLUGIN.DELEGATION_TARGET_UNAVAILABLE` | Target lookup or execution failed, or the host response was unusable | Check that the target process is running and responsive. |
+
+See [Calling Another Plugin Operation](/cli/user-guide/plugins.md#calling-another-plugin-operation) for manifest and SDK examples.
 
 ---
 

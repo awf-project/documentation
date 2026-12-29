@@ -86,13 +86,18 @@ Local packs are project-specific. Global packs are available to all projects.
 
 ### Plugin Dependencies
 
-If a pack declares plugin dependencies in its manifest, non-blocking warnings are emitted during installation:
+After installation, AWF reports the status of dependencies declared in the pack manifest and in each listed workflow's `requires` block. In normal text mode, satisfied dependencies appear on stdout. Other statuses appear as warnings on stderr. For example:
 
-```
-Warning: pack requires plugin "jira" (>=1.0.0) — install with: awf plugin install <owner>/jira
+```text
+Dependency compatible (pack) requested: >=1.0.0 installed: 1.1.0: satisfied
+Warning: Dependency missing (workflow: review) requested: >=1.0.0: absent — awf plugin install <owner>/missing
 ```
 
-The pack installs regardless of missing plugins. Install required plugins separately with `awf plugin install`.
+A pack-level entry is labeled `pack`; a workflow-level entry names the workflow. AWF reports an AWF plugin as `satisfied`, `absent`, `disabled`, `incompatible`, or `unverifiable`. Agent plugin entries include their provider, such as `claude/helper@market`. An empty version constraint accepts any installed version. `requires.plugins` takes precedence over legacy `plugins` for the same pack-level plugin name, so it appears only once.
+
+Only absent plugins receive installation commands. A disabled AWF plugin receives `awf plugin enable <name>`; an incompatible external plugin calls for a compatible plugin version, while an incompatible built-in calls for a compatible AWF version. An unsupported agent provider, an unreadable Claude registry, invalid plugin metadata, or a version that cannot be compared is `unverifiable` and receives no install command. If a listed workflow cannot be inspected, AWF warns that its dependencies cannot be read. These diagnostics do not block installation or change plugin state. In quiet or non-text output modes, satisfied dependency lines are omitted; warnings still go to stderr.
+
+Previously, installation warned about every declared AWF plugin, including installed built-ins. Treat the new `satisfied` lines as confirmation, and follow the action on each warning instead of installing every named plugin.
 
 ## Listing Packs
 
@@ -115,8 +120,10 @@ awf workflow info speckit
 Displays:
 - Pack name, version, description, author, license
 - List of available workflows
-- Plugin dependency warnings with install commands
+- Pack-level and workflow-level dependency status, with advice for unmet requirements
 - Embedded README content (if present)
+
+`info` uses the same [dependency report](#plugin-dependencies) as installation. It does not change plugin state.
 
 ## Updating Packs
 
@@ -131,6 +138,8 @@ awf workflow update --all
 ```
 
 The update checks `state.json` for the source repository, queries GitHub Releases for newer versions, and performs an atomic replacement. User overrides in `.awf/prompts/<pack>/` and `.awf/scripts/<pack>/` are preserved.
+
+After an update, or when the pack is already at the latest version, AWF reports only unmet or unverifiable dependencies on stderr. `update --all` prefixes each warning with its pack name. Satisfied dependencies are omitted; dependency warnings do not change plugin state or prevent a successful update.
 
 ## Removing Packs
 
@@ -158,6 +167,10 @@ awf run speckit/specify --interactive
 ```
 
 Local workflows (without a `/` separator) are unaffected.
+
+The same pack syntax works through the [HTTP API](/cli/user-guide/api.md#run-workflow-pack). A pack workflow started by `awf serve` keeps its pack context for nested `call_workflow` steps and for prompt and script directory resolution.
+
+When multiple enabled installations have the same pack name, the pack loader selects the first installation in search order whose manifest declares the requested workflow. For an HTTP run, a bare child call then loads from that installation, even if an earlier installation also contains a child with the same name. An explicit `other-pack/helper` call selects the named pack separately. If the selected installation declares a workflow but its file cannot be loaded, loading fails instead of trying a later copy.
 
 ### Resource Resolution Order
 
@@ -216,8 +229,9 @@ workflows:
   - specify
   - implement
   - review
-plugins:
-  jira: ">=1.0.0"
+requires:
+  plugins:
+    jira: ">=1.0.0"
 ```
 
 ### Manifest Fields
@@ -231,8 +245,8 @@ plugins:
 | `license` | string | No | License identifier |
 | `awf_version` | string | Yes | AWF CLI version constraint (semver range) |
 | `workflows` | array | Yes | List of workflow names (must have corresponding `.yaml` files) |
-| `plugins` | object | No | Required plugins with version constraints |
-| `requires` | object | No | `plugins` (as above) and `agent_plugins` (agent provider → plugins of that agent CLI, e.g. `claude: ["egm@egm"]`) required by the workflows of the pack. `awf workflow install` warns about each one that is missing. To have `awf validate` and `awf run` check a requirement, declare it in the workflow that needs it ([Requirements](/cli/user-guide/workflow-syntax.md#requirements)). |
+| `plugins` | object | No | Legacy pack-level AWF plugin names and version constraints; `requires.plugins` wins for duplicate names |
+| `requires` | object | No | Pack-level `plugins` (name → version constraint) and `agent_plugins` (provider → plugin names, for example `claude: ["egm@egm"]`). Pack commands inspect these and each listed workflow's own `requires` block. To have `awf validate` and `awf run` check a requirement, declare it in the workflow that needs it ([Requirements](/cli/user-guide/workflow-syntax.md#requirements)). |
 
 ### Pack Directory Structure
 

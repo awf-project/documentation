@@ -35,7 +35,7 @@ Learn how to use AWF effectively:
 
 - [Commands](/cli/user-guide/commands.md) - All CLI commands and flags
 - [Interactive Input Collection](/cli/user-guide/interactive-inputs.md) - Automatic prompting for missing workflow inputs
-- [Agent Steps](/cli/user-guide/agent-steps.md) - Invoke AI agents via CLI (Claude, Codex, Gemini, GitHub Copilot, Mistral Vibe, OpenCode) or HTTP APIs (OpenAI, Ollama, vLLM, Groq)
+- [Agent Steps](/cli/user-guide/agent-steps.md) - Invoke AI agents via CLI (Claude, Codex, Gemini, GitHub Copilot, Mistral Vibe, OpenCode, pi) or HTTP APIs (OpenAI, Ollama, vLLM, Groq)
   - [Agent Skills](/cli/user-guide/agent-steps.md#agent-skills) - Inject deterministic domain knowledge into agent steps via `skills:` declarations with multi-directory discovery
   - [Agent Roles](/cli/user-guide/agent-steps.md#agent-roles) - Inject reusable personas into agent steps via `role:` field referencing AGENTS.md files with system prompt composition
   - [Output Formatting](/cli/user-guide/agent-steps.md#output-formatting) - Automatic code fence stripping and JSON validation (`output_format: json|text`)
@@ -55,6 +55,7 @@ Learn how to use AWF effectively:
 - [Retry Configuration](/cli/user-guide/retry.md) - Automatic retry with backoff strategies, delay capping, and exit code filtering
 - [Templates](/cli/user-guide/templates.md) - Reusable workflow templates
 - [Plugins](/cli/user-guide/plugins.md) - Install plugins, scaffold new plugin repositories, and author custom operations, validators, and step types
+- [Notifier plugin](/cli/plugins/notifier.md) - Install and configure delegated notification operations
 - [Plugin Events](/cli/user-guide/plugin-events.md) - Real-time event reactivity between plugins and core
 - [Workflow Packs](/cli/user-guide/workflow-packs.md) - Install, execute (`awf run pack/workflow`), and manage reusable workflow packs with 3-tier path resolution
 - [HTTP API](/cli/user-guide/api.md) - REST API server with OpenAPI 3.1 spec, async workflow execution, real-time SSE streaming, and remote integration
@@ -90,19 +91,21 @@ For contributors and developers:
 - [Code Quality](/cli/development/code-quality.md) - Linters, formatters, and quality tooling
 - [Testing](/cli/development/testing.md) - Testing conventions and commands
 
-## Building the original CLI documentation locally
+## Previewing the CLI documentation locally
 
-To build and serve the documentation site locally:
+From the shared documentation portal checkout, build, check, or serve the site:
 
 ```bash
-make docs        # Build the site with minification
-make docs-serve  # Serve at http://localhost:1313 with live reload
-make docs-clean  # Clean build artifacts
+make build  # Build the site with minification
+make check  # Build and check internal links, anchors, redirects, and search
+make serve  # Serve at http://localhost:1313 with live reload
 ```
 
-The documentation site is built with [Hugo](https://gohugo.io) and the [Doks](https://getdoks.org) theme. Documentation source files in this directory are mounted directly into the site via Hugo module configuration — changes are reflected immediately on rebuild without requiring file copies.
+The portal is built with [Hugo](https://gohugo.io). Edit its `content/cli/` files directly; `make serve` reloads the preview as they change.
 
-**Requirements:** Hugo 0.147+ with extended edition (includes CSS/JS transpiling)
+**Requirements:** Hugo 0.167.0 and Python 3.9 or later for `make check`.
+
+For the original files imported before the standalone site was retired, browse the [archived CLI guides](https://github.com/awf-project/cli/tree/466c127664c4e564805ba68e3032e5c57d8c9a93/docs) and [release articles](https://github.com/awf-project/cli/tree/466c127664c4e564805ba68e3032e5c57d8c9a93/site/content/blog).
 
 ## Additional Resources
 
