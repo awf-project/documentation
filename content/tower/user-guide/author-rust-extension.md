@@ -8,6 +8,7 @@ The `extension_sdk` crate lets a Rust extension implement tools and lifecycle ho
 JSON-RPC loop. This guide follows the repository's `extensions/hello` example. The SDK and example
 are part of the Tower Cargo workspace. The seven bundled extensions also use this public SDK and
 the shared `extension_protocol` types.
+To start an independent Cargo project, use [Develop an external extension](/tower/user-guide/develop-external-extension.md).
 For the full manifest and sidecar contracts, see the [extension reference](/tower/reference/extensions.md).
 
 ## Declare the extension
@@ -109,6 +110,78 @@ calls. A file read during `initialize` finishes before the SDK acknowledges init
 any HostCall awaits its reply, the SDK preserves inbound host requests and replays them in arrival
 order afterward. For background resource updates, obtain the cloneable `notification_sink()` from
 `HostContext`; it can only send `notify_resource_updated` and does not provide general HostCalls.
+
+For structured workspace changes, call `host.request_apply_edits` with a
+`WorkspaceApplyEditsRequest`. Each `WorkspaceEditSpan` names a workspace-relative path, byte
+range, replacement, and optional `base_hash`. Set `dry_run: Some(true)` to request a preview from
+the production host. Declare `request_apply_edits` in `[capabilities] required`; otherwise the SDK
+returns `HostCallError::CapabilityDenied { capability: Capability::RequestApplyEdits }`. A denied
+`read_file` call likewise identifies `Capability::ReadFile`. Other host failures still use the
+existing `HostCallError` variants.
+
+## Test a plugin without starting Tower
+
+`InMemoryTestHost` runs `Plugin::invoke_tool` and `Plugin::deliver_event` directly in a test. It
+validates the plugin descriptor at construction and accepts explicit capabilities and seeded
+workspace files. For the `HelloPlugin` above, add this test in `src/lib.rs`:
+
+```rust
+#[cfg(test)]
+mod host_tests {
+    use super::HelloPlugin;
+    use extension_sdk::{InMemoryTestHost, Value};
+
+    #[test]
+    fn greet_uses_the_registered_tool() {
+        let mut host = InMemoryTestHost::new(
+            HelloPlugin,
+            [],
+            std::iter::empty::<(String, String)>(),
+        )
+        .unwrap();
+
+        let result = host.invoke_tool("greet", Value::Object(Default::default())).unwrap();
+        assert_eq!(result, Value::String("Hello, World!".to_owned()));
+        assert!(host.requested_paths().is_empty());
+        assert!(host.recorded_edits().is_empty());
+    }
+}
+```
+
+To test a handler that reads or proposes edits, pass `Capability::ReadFile` or
+`Capability::RequestApplyEdits` in the constructor's second argument and
+`[("src/lib.rs".to_owned(), "initial content".to_owned())]` in the third. Grant the same
+capabilities in the shipped manifest. Inspect `requested_paths()` for reads in call order and
+`recorded_edits()` for accepted `WorkspaceApplyEditsRequest` batches in call order. Each host
+instance has its own files and logs. `deliver_event(event)` forwards an event to the plugin hook;
+the test host does not run initialization, shutdown, event subscription, a sidecar, or the MCP
+registry.
+
+The test host records valid edit proposals but never changes seeded files. Its edit result reports
+`files_changed: 0`, `applied: false`, `edits_applied: 0`, and one skipped edit per submitted span;
+`new_version` and `preview` are absent even when `dry_run` is true. It groups result entries by
+path in first-seen order. If any edit path is invalid, the result includes an `InvalidPath` error
+for that path and the entire batch is omitted from `recorded_edits()`. Empty, absolute, and `..`
+traversal paths are invalid. A missing seeded file returns
+`WorkspaceReadResult::Error { kind: WorkspaceReadFailure::NotFound }`; an undeclared capability
+returns `HostCallError::CapabilityDenied` before path validation. Use a sidecar integration test
+when you need to verify actual edits or protocol behavior.
+
+`HostContext` now requires `request_apply_edits`. If you maintain a custom test double, add the
+method even when the plugin does not request edits:
+
+```rust
+fn request_apply_edits(
+    &mut self,
+    _request: WorkspaceApplyEditsRequest,
+) -> Result<WorkspaceApplyEditsResult, HostCallError> {
+    Err(HostCallError::Rejected)
+}
+```
+
+Import the two request and result types from `extension_sdk`. `HostCallError` is no longer `Copy`;
+clone it if a test needs to retain an error after passing it by value. The sidecar wire protocol
+version remains `1`, so existing sidecar binaries do not need a protocol migration.
 
 ## Run and install it
 

@@ -131,6 +131,14 @@ rejected with a protocol error.
 | `log`                 | `log`                     | host logging         | Emit a log line (`trace`/`debug`/`info`/`warn`/`error`) through the host.                                                                                              |
 | `agent_memory_storage` | `AgentMemoryStorageGet`, `AgentMemoryStorageScan`, `AgentMemoryStorageTransact` | Host-owned memory storage | Bounded, namespaced memory reads, scans, and conditional transactions. The host derives the namespace; the sidecar does not supply one. |
 
+In the Rust SDK, `HostContext::request_apply_edits(WorkspaceApplyEditsRequest)` sends the typed
+`workspace/applyEdits` request and returns `WorkspaceApplyEditsResult`. These contracts, along with
+`WorkspaceEditSpan`, `PerFileEditResult`, `Capability`, and the workspace read and edit error types,
+are re-exported from `extension_sdk`. `HostCallError::CapabilityDenied { capability }` identifies
+an undeclared `read_file` or `request_apply_edits` callback. See the
+[Rust extension guide](/tower/user-guide/author-rust-extension.md#test-a-plugin-without-starting-tower)
+for testing the SDK callbacks with an in-memory host.
+
 ### Capability security
 
 - **Capability gating**: only the capabilities listed in `[capabilities] required` are reachable. The
@@ -166,11 +174,11 @@ activation = "eager"
 
 # Events to subscribe to. Eager activation is required if any are listed.
 [events]
-subscribe = ["event/fileIndexed", "event/fileChanged"]
+subscribe = ["event/fileIndexed", "event/fileChanged", "event/fileDeleted"]
 
 # Host capabilities the extension is allowed to call.
 [capabilities]
-required = ["read_file", "list_files", "index_get", "index_put", "log"]
+required = ["read_file", "list_files", "index_get", "index_put", "request_apply_edits", "log"]
 
 # Tools contributed to the MCP registry. Each is namespaced as tower_<name>_<tool>.
 [[tools]]
@@ -200,6 +208,21 @@ Static package checking is stricter than installed discovery. Existing installed
 `protocol_version` remain discoverable, but packages prepared for distribution must declare it.
 `tower extension check <package-directory>` validates the package without launching the sidecar or
 daemon. The directory must contain `extension.toml` and the executable named by `command`.
+For external packages, `command[0]` must name a regular executable file within the package by a
+relative path without `..` components. The manifest needs a valid SemVer version and a nonempty
+identity containing only ASCII letters, digits, `_`, or `-`. Declared capabilities must be known
+and grantable. A symlinked executable is accepted only when its resolved target stays inside the
+package. `tower extension link` applies the same package check before writing a workspace link.
+See [Develop an external extension](/tower/user-guide/develop-external-extension.md) for a complete workflow.
+
+`tower extension watch <NAME> <PATH> --artifact <PATH> -- <BUILD_ARG>...` builds one local extension,
+validates a staged copy of its manifest and executable, and can activate it by restarting the
+selected workspace daemon. The source, build artifact, and explicit `--watch` inputs must be
+contained in that workspace. Automatic activation requires
+`[extension_watch].dedicated_workspace = true` and two clear daemon safety checks. A failed build
+or candidate validation leaves the active installation in place. See
+[Watch a local extension](/tower/user-guide/watch-local-extension.md)
+for inputs, defaults, deferral, and recovery.
 
 For the configuration, compatibility rules, and MCP request, see [Reload a running extension](/tower/user-guide/reload-running-extension.md).
 
@@ -220,9 +243,41 @@ resolved search path.
    - **Local** — `<workspace>/.tower/extensions/`, scanned **last** (wins on a name collision; this
      project only).
 
+With the default path, Tower then reads canonical package roots from the workspace-only
+`[extensions].linked` array in order. Installed extension identities and public tool names take
+priority; the first valid link with a given identity or tool name wins over later links. Each
+linked package is revalidated at startup. Invalid, stale, unsafe, or conflicting entries are
+skipped individually and reported with a reason code and array index, without printing their
+paths. An explicit extension directory replaces both the default installed directories and
+configured links. The `[extensions].disabled` list also applies to linked packages.
+
 A local `agent_memory` override that declares `agent_memory_storage` can read and update the same
 project memory as the global extension. The host derives the storage namespace from the workspace
 and the selected extension name.
+
+### Agent memory storage denial
+
+Only an extension named `agent_memory` may be granted `agent_memory_storage`. When host-owned memory
+storage is available, that extension must declare the capability in `[capabilities] required`, and
+Tower must be able to resolve the workspace root to derive its namespace. If these conditions fail,
+Tower registers the manifest's declared tools but does not spawn the sidecar, regardless of eager or
+lazy activation. It writes one warning at discovery naming the extension, its directory, and the
+reason. MCP calls return a tool error with `result.isError` set to `true`. The message
+appears in `result.content` and `result.structuredContent` identifies the cause:
+
+```json
+{"extension":"agent_memory","capability":"agent_memory_storage","reason":"not_declared"}
+```
+
+| `reason` | Cause | Action |
+| --- | --- | --- |
+| `not_declared` | The `agent_memory` manifest omits `agent_memory_storage` while host storage is available. | Add `agent_memory_storage` to `[capabilities] required`. |
+| `not_permitted` | An extension with another name declares `agent_memory_storage`. | Remove the declaration; only `agent_memory` may use this storage. |
+| `workspace_identity_unavailable` | Tower cannot canonicalize the workspace root for the storage namespace. | Check that the workspace root exists and can be resolved. |
+
+The error message names the extension and describes the denial. Calls with this error do not add
+quarantine strikes. Previously the sidecar could start without storage, fail with `ProtocolError`,
+and eventually become `Quarantined`; the storage authorization rule has not changed.
 
 ### Activation
 
@@ -232,8 +287,9 @@ and the selected extension name.
 | `lazy`     | A supervisor is created but the child is **not** spawned until the first tool invocation. Lazy extensions must not subscribe to events (the host does not replay history). |
 
 Failures are non-fatal to the host: a `lazy + events` manifest is skipped with a stderr warning, and a
-failed eager spawn is skipped with a stderr warning while startup continues. An extension listed in the
-config disable list (see below) is never spawned.
+failed eager spawn is skipped with a stderr warning while startup continues. An extension denied
+agent memory storage retains its declared tools with a specific error instead of being spawned.
+An extension listed in the config disable list (see below) is never spawned.
 
 ---
 
@@ -277,8 +333,8 @@ process spawn/kill/respawn lives in the adapter (`SidecarHostAdapter` + `Extensi
 
 ## Configuration
 
-Per-project extension settings live in `<workspace>/.tower/config.toml` under the `[extensions]`
-table:
+Extension settings can be set in the [user-level or workspace configuration](/tower/user-guide/configuration.md#user-and-workspace-configuration)
+under the `[extensions]` table. Workspace values take precedence:
 
 ```toml
 [extensions]
@@ -288,13 +344,13 @@ request_timeout_secs = 30
 disabled = ["lsp"]
 ```
 
-A disabled extension is never spawned — the check happens before any process starts. An absent config
-file means no operation timeout and nothing disabled; a malformed config file fails startup (exit 1).
+A disabled extension is never spawned — the check happens before any process starts. If both config
+files are absent, there is no operation timeout and nothing is disabled; a malformed file fails startup (exit 1).
 
 ### Opt-in debug configuration
 
 The `debug` extension is available only when at least one `[debug.<language>]` entry exists in
-`<workspace>/.tower/config.toml` and the extension is not listed in `[extensions].disabled`.
+the effective configuration and the extension is not listed in `[extensions].disabled`.
 The host parses this configuration strictly at startup and passes it to the sidecar during
 `initialize`; malformed debug config fails startup instead of exposing a partially configured
 debugger.
@@ -354,8 +410,8 @@ The reference extensions live in `extensions/`:
 | Extension                     | Activation | Highlights                                                                                                                                                                                                                                                                                                                                                  |
 | ----------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `extensions/hello`            | lazy       | Rust SDK example — a single `greet` tool, no events, no capabilities. Its `Plugin` implementation embeds the shipped manifest and starts through `extension_sdk::run`.                                                                                                                                                                                          |
-| `extensions/ast`              | eager      | Tree-sitter AST analysis plus anchored symbol edits. Subscribes to `fileIndexed`/`fileChanged`, uses `read_file`/`list_files`/`index_get`/`index_put`/`request_apply_edits`/`log`. Tools: `get_outline`, `find_symbols`, `search_symbols`, `reindex`, `read_symbol`, `replace_symbol_body`, `insert_before_symbol`, `insert_after_symbol`, `delete_symbol`. |
-| `extensions/lsp`              | eager      | Language-server bridge. Subscribes to `fileChanged`/`fileDeleted`, uses `read_file`/`notify`/`log`/`request_apply_edits`. Tools: `diagnostics`, `definition`, `references`, `hover`, `implementations`, `rename`.                                                                                                                                           |
+| `extensions/ast`              | eager      | Tree-sitter AST analysis plus anchored symbol edits. Subscribes to `fileIndexed`/`fileChanged`/`fileDeleted`, uses `read_file`/`list_files`/`index_get`/`index_put`/`request_apply_edits`/`log`. Tools: `get_outline`, `find_symbols`, `search_symbols`, `reindex`, `read_symbol`, `replace_symbol_body`, `insert_before_symbol`, `insert_after_symbol`, `delete_symbol`. |
+| `extensions/lsp`              | eager      | Language-server bridge. Subscribes to `fileIndexed`/`fileChanged`/`fileDeleted`, forwards matching watched-file events to active language servers, and uses `read_file`/`notify`/`log`/`request_apply_edits`. Tools: `diagnostics`, `definition`, `references`, `hover`, `implementations`, `rename`. |
 | `extensions/lint`             | lazy       | Standalone linter runner. Uses `read_file`/`list_files`/`request_apply_edits`/`log`, runs configured external linters read-only, returns LSP-shaped diagnostics, and applies structured fixes through the host. Tools: `check`, `fix`.                                                                                                                      |
 | `extensions/semantic_context` | eager      | Opt-in semantic code retrieval. Uses `read_file`/`list_files`/`index_get`/`log`, stores derived vectors in a private SQLite database, and calls the configured embeddings endpoint. Tools: `semantic_reindex`, `semantic_search`, `semantic_related_files`, `semantic_context_for_task`.                                                                    |
 | `extensions/agent_memory`     | lazy       | Structured project-scoped memory. Uses the declared `agent_memory_storage` capability for namespaced persistence; lexical retrieval works without a provider. Tools: `memory_remember`, `memory_update`, `memory_forget`, `memory_search`, `memory_timeline`, `memory_get`, `memory_context_for_task`.                                                      |

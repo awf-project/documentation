@@ -74,6 +74,11 @@ The host derives a project-and-extension-private namespace for the active `agent
 when it declares the storage capability. The durable adapter commits canonical records and baseline lexical
 projections atomically under `.tower/agent_memory/`; the in-memory adapter follows the same port
 contract. See [ADR 0011](/tower/adr/0011-host-owned-agent-memory-storage.md) for the storage decision.
+During extension discovery, the host checks the storage declaration, extension identity, and
+canonical workspace root before spawning a sidecar that needs storage. On denial it registers a
+placeholder instance for the manifest's tools. The MCP adapter maps the internal error `-32008`
+to a tool error with a typed reason in `structuredContent`. The placeholder does not enter the sidecar supervisor or accumulate
+quarantine faults. The host logs the denial once when it discovers the extension.
 
 Workspace event replay has a separate domain use case and store port. The production store shares
 the VFS Sled database so a committed file projection and event can be flushed before success;
@@ -111,12 +116,14 @@ crates/
 │           ├── fs/        RealFs (std::fs), workspace_scan (ignore crate)
 │           ├── storage/   SledStorageAdapter (sled 0.34)
 │           ├── workspace_event/ Sled and in-memory event stores
-│           ├── watcher/   NotifyWatcherAdapter (notify 6.1)
+│           ├── watcher/   NotifyWatcherAdapter (notify 9)
 │           ├── mcp/       JSON-RPC transport, NativeToolRegistry, ExtensionMergedRegistry
 │           ├── config/    .tower/config.toml parser
 │           └── extension/ SidecarHostAdapter, ExtensionSupervisor, discovery,
 │                          host_deps, path_validation (the only std::process code)
 │
+├── extension_sdk/         Rust plugin API, dispatch, HostCalls and in-memory test host
+├── extension_sidecar_harness/  Multiplexed stdio transport for sidecars
 └── extension_protocol/    Shared wire contract (types + serde only; no I/O)
                            Request/Response/Event/HostCall, ExtensionManifest,
                            Capability, ToolDecl, PROTOCOL_VERSION = 1
@@ -132,6 +139,8 @@ extensions/                Native sidecar extensions (separate binaries)
 ├── lsp/                   Language-server bridge extension (eager)
 │                          Tools: diagnostics, definition, references, hover,
 │                                 implementations, rename
+│                          Matches watched-file registrations against indexed
+│                          workspace events for active language servers
 ├── lint/                  Standalone linter extension (lazy)
 │                          Tools: check, fix; runs configured external linters
 │                                 read-only and applies structured fixes through
@@ -162,6 +171,8 @@ Defined in `crates/core_engine/src/ports/inbound.rs`.
 ```rust
 pub trait SearchUseCase {
     fn find_file(&self, query: &str) -> Result<Vec<RelativePath>, DomainError>;
+    fn find_file_ranked(&self, query: &FileQuery, limit: Option<NonZeroUsize>) -> Result<RankedFiles, DomainError>;
+    fn find_file_scoped(&self, query: &FileQuery, scope: SearchScope, limit: Option<NonZeroUsize>) -> Result<ScopedFileSearchResult, DomainError>;
     fn search_text(&self, pattern: &str) -> Result<Vec<Match>, DomainError>;
     fn search_text_capped(&self, pattern: &str, cap: usize) -> Result<Vec<Match>, DomainError>;
 }
@@ -180,6 +191,26 @@ pub trait FileMutationUseCase {
 
 Both traits are object-safe by design so adapters can hold `&dyn SearchUseCase` without
 monomorphisation.
+
+`FileQuery` in `domain/index/file_query.rs` parses text or glob syntax and classifies
+path matches. `FileSearch` ranks live workspace paths by match kind, shared whole
+query words, and path. The MCP adapter validates the optional `limit`, parses the
+query, and returns ranked workspace results with match kinds and a pre-limit
+total. Scoped filename search merges workspace and dependency hits before the
+final limit, so either origin can supply the best hit. The legacy `find_file(&str)`
+port remains available for internal callers; the public `tower_find_file` tool
+uses the parsed, ranked path. See the [filename search reference](/tower/reference/mcp-tools.md#tower_find_file).
+
+`FileSearch` delegates `search_text_capped` to the domain `TextSearch` with the
+requested cap. `TextSearch` scans indexed files in parallel. For each file, it
+checks for the pattern before validating the whole file as UTF-8; files with no
+occurrence avoid that validation, and files with invalid UTF-8 are skipped before
+matching lines are enumerated. A candidate-line iterator supplies matches only
+as needed. An atomic counter enforces the shared cap across workers before
+results are collected, and the final matches are sorted by path and line
+number. The public `tower_search_text` tool uses the uncapped path; the cap is
+an internal `SearchUseCase` operation, not an MCP request field. See the
+[text-search tool reference](/tower/reference/mcp-tools.md#tower_search_text).
 
 ### Outbound ports (driven — domain requires these)
 
@@ -217,7 +248,7 @@ workspace root
   └─ SledStorageAdapter::open(.tower/db)
        ├─ reconstructs ProjectWorkspace + InvertedIndex from sled
        └─ reconcile_workspace(root, persisted state)
-            authoritative eligible walk (root/nested .towerignore; no .gitignore)
+            authoritative eligible walk (user, root and nested .towerignore; no .gitignore)
             compare path inventory with persisted records
             atomic add/remove/update of coupled projections
             publish repaired file events after commit and lock release
@@ -243,7 +274,7 @@ stdin (newline-delimited JSON-RPC 2.0)
   │      delegates to SearchUseCase / FileMutationUseCase
   │        FileMutationService: write/applyEdits → <path>.tmp_write → flush → fs::rename
   │        GlobalReplaceService: parallel (Rayon) per-file rewrite → TxReport
-  │        SearchService: inverted index lookup (find_file) or parallel grep (search_text)
+  │        FileSearch: classify and rank indexed paths (find_file); parallel grep (search_text)
   │      StoragePort::put / put_batch → sled
   │      ExtensionHostPort::on_file_indexed / on_file_changed → extension event fan-out
   │
@@ -263,15 +294,37 @@ Watcher (background, spec 06)
 ──────────────────────────────
 OS inotify/kqueue/FSEvents
   └─ notify::recommended_watcher
+       ├─ DirectoryWatches: on Linux, one nonrecursive subscription per
+          index-eligible directory; other backends watch the root recursively
        └─ debounce_events (coalesce bursts)
             └─ Sender<WatchEvent> ──channel──► worker thread
+                                                update directory subscriptions
                                                 EventProcessor::process_event
                                                   acquires RwLock::write briefly
                                                   re-indexes changed file
                                                   calls ExtensionHostPort::on_file_changed
 ```
 
+`DirectoryWatches` uses the index's `WorkspacePathExclusion` walk to choose
+Linux subscriptions. The watcher worker owns the native watcher and releases
+it on shutdown. When a directory arrives, disappears, or crosses an ignore
+boundary, the worker updates subscriptions and reconciles the workspace if
+files may have changed while unwatched. Changes to an applicable workspace or
+user-level `.towerignore` also trigger subscription reconciliation. For the
+user file, the manager watches its existing parent directories and symlink
+targets to catch creation, replacement, and edits. External policy events
+reconcile the workspace without indexing the policy path. See the
+[`.towerignore` reference](/tower/reference/towerignore.md#linux-watcher-subscriptions).
+
 Startup is staged so client connection is independent of workspace preparation:
+
+The daemon socket adapter resolves the workspace identity before transport selection. It
+canonicalizes the workspace once, then checks the canonical `.tower/daemon.sock` path against the
+Unix socket path limit. If that path is too long and an absolute `XDG_RUNTIME_DIR` is available,
+it hashes the same canonical identity for a socket under the runtime directory. This keeps local
+versus runtime selection and the runtime filename consistent across relative and symlinked
+spellings of one workspace. If canonicalization fails, the adapter retains the supplied path.
+See [daemon socket selection](/tower/reference/mcp-tools.md#daemon-socket-selection).
 
 ```
 daemon start
@@ -305,20 +358,116 @@ SQLite index at `.tower/semantic_context/index.sqlite3`. A rebuild publishes a c
 generation, while file events replace or delete only the affected path. The index can be rebuilt
 from the workspace. See [semantic retrieval](/tower/user-guide/semantic-retrieval.md) for operation.
 
+During catch-up, the sidecar reads each path through `WorkspaceReadPort`, chunks it, and asks
+`SemanticIndexPort` for the published path's chunks and embedding origin. It stages a replacement
+with stored vectors only when the chunks, embedding space, and normalized provider endpoint match.
+Otherwise it queues the path for `EmbeddingProviderPort`. Pending chunks are packed across paths
+up to `embedding.batch_size`; events send complete batches and the catch-up fence sends the
+remainder. Before publishing, the sidecar checks vector widths across fresh and reused paths.
+Without configured dimensions, it probes the provider if no fresh vector established the width,
+then re-embeds stale-width paths. The index rejects a replacement from a different embedding space.
+An explicit `semantic_reindex` bypasses reuse but uses the same batching and publication checks.
+Older SQLite indexes gain an endpoint column on open; existing rows have no endpoint, so they
+cannot be reused until re-embedded.
+
+For `semantic_context_for_task`, the sidecar's application layer plans queries from the task.
+Short tasks and long tasks with fewer than two usable segments follow the existing single-query
+search path. For a task split into multiple segments, `EmbeddingProviderPort` embeds up to eight
+queries in one batch; the retrieval domain scans the index once, keeping each chunk's best cosine
+similarity across those vectors and blending it with matches for named paths and identifiers.
+The resulting hits pass to the existing token-budget context packer. This planning and ranking
+stay inside `semantic_context`; the host's read-only workspace capabilities and the index port
+contract do not change. See [assemble task context](/tower/user-guide/semantic-retrieval.md#assemble-task-context)
+for the caller-visible behavior.
+
+The eager AST sidecar subscribes to the same indexed, changed, and deleted file
+events. It parses supported files on index or change events and removes the
+deleted path and its content hash on deletion, without reading the filesystem.
+After startup replay reaches its catch-up fence, it prunes paths restored from
+its persisted symbol index that were not observed in that replay. The pruned
+index is persisted, so stale symbols from files removed while Tower was stopped
+do not return after another restart. See
+[`tower_ast_search_symbols`](/tower/reference/mcp-tools.md#tower_ast_search_symbols).
+
+The eager LSP sidecar also subscribes to `fileIndexed`, `fileChanged`, and
+`fileDeleted`. Its initial indexed-file snapshot seeds path membership without
+opening documents or starting language servers. Subsequent workspace events
+become created, changed, or deleted notifications for matching LSP
+`workspace/didChangeWatchedFiles` registrations in existing sessions, including
+manifest files outside the server's source-file extensions. Document sync for
+served source files remains separate. These registrations select events from
+Tower's index stream; they do not install another native filesystem watcher.
+
+The LSP session pool keys a process by language and a discovered project root.
+Discovery first finds the nearest language-specific project marker, then
+adopts an ancestor only when its Cargo, Go, TypeScript, or package workspace
+declaration verifies ownership of that project. Non-owning or invalid
+declarations leave the local root in place. Queries and document updates use
+the same key; passive indexing and deletion do not create sessions. Pool
+operations sweep dead and expired idle entries while leases protect active
+operations. Releasing a retired session shuts down its server process group,
+including descendants, with bounded escalation on Unix.
+
 ### Configuration boundary
 
-`.tower/config.toml` is parsed before engine construction. The canonical runtime schema keeps
-native extension controls in `[extensions]` and host-owned formatter commands in
+The config adapter also resolves the user-level `.towerignore` from the same
+config directory. The path exclusion adapter applies it before root and nested
+workspace rules, and rereads it for classification. The walker validates the
+file before adding it; a malformed user file is skipped with a warning during
+walks and returns `PathExclusionError::PolicyEvaluation` during classification.
+The user file is optional. See the [ignore reference](/tower/reference/towerignore.md).
+
+The config adapter loads `$XDG_CONFIG_HOME/tower/config.toml` (or
+`$HOME/.config/tower/config.toml` when XDG is unset, empty, or relative) and
+`<workspace>/.tower/config.toml` before engine construction. It parses each
+source to attribute syntax and schema errors, overlays the workspace document
+on the user document recursively by table key, then validates the effective
+configuration. Arrays are replaced. Dependency root paths still resolve from
+the workspace. The canonical runtime schema keeps native extension controls in
+`[extensions]` and host-owned formatter commands in
 `[formatter.tools.<id>]`. Any top-level `[plugins]` table is rejected, including empty or mixed
 forms, before the engine or sidecars start. The error names the config path, rejected section, and
 the applicable canonical replacement; Tower never rewrites the rejected file automatically.
 
+The host's `FormatWorker` expands `{rust_edition}` in formatter arguments before launching a tool.
+Its formatter adapter resolves the source file's edition from Cargo metadata, including target
+editions and files outside a package directory, and caches metadata until an input manifest changes.
+If Cargo metadata is unavailable, the adapter reads package and workspace manifests directly.
+This lookup runs only for commands containing the placeholder. See
+[workspace configuration](/tower/user-guide/configuration.md) for the generated rustfmt command
+and fallback behavior.
+
 ## Extension host runtime (Microkernel)
+
+The bundled AST, LSP, formatting, lint, debug, semantic retrieval and agent memory
+extensions use the public Rust `extension_sdk`. The SDK handles protocol dispatch
+and host calls. Each extension implements its own tool and event handlers. The
+host still owns discovery, capability checks and process supervision. A sidecar
+in another language can implement the same version 1 wire protocol directly.
+See [Author a Rust extension](/tower/user-guide/author-rust-extension.md).
 
 Extensions are native sidecar binaries discovered at startup and spawned as child processes. Their
 tools appear in `tools/list` under `tower_<ext>_<tool_name>`. The host ↔ extension wire contract is
 JSON-RPC 2.0 over stdio (the `extension_protocol` crate). For the full author-facing description see
 [extensions.md](/tower/reference/extensions.md).
+
+The foreground `tower extension watch` workflow uses a pure reducer in `domain/extension_watch.rs`
+for change grouping, build revisions, activation, rollback, and cancellation transitions.
+`ports/extension_watch.rs` defines the watcher, supervised build, staged installation, daemon
+control, clock, and status contracts. `adapters/extension_watch.rs` implements filesystem and
+process effects. The adapter copies the manifest and executable into isolated staging, validates
+them, and promotes the candidate while retaining the previous installation for recovery. A failed
+build or validation never reaches promotion.
+
+Activation uses the existing daemon startup discovery boundary. Before stopping the selected
+workspace daemon, the watcher checks the dedicated-workspace policy, daemon readiness, other
+client count, and active tool dispatch count twice; the final clear check must be no more than 500
+milliseconds old. If a check conflicts, it retains the stage and reports manual activation
+guidance. After promotion it restarts that daemon and verifies the new generation and the selected
+extension's exact public tool-name set. Daemon status now reports active dispatch counts and public
+tools by extension for these checks; older status payloads without those fields decode as zero and
+absent ownership data. Candidate startup and rollback recovery share a finite retry budget. See
+[Watch a local extension](/tower/user-guide/watch-local-extension.md) for the developer workflow.
 
 ```
 Protocol crate (crates/extension_protocol/)   [pure types, no I/O]
@@ -330,14 +479,26 @@ Protocol crate (crates/extension_protocol/)   [pure types, no I/O]
 
 Discovery (adapters/extension/discovery.rs)
   search path (resolve_extension_dirs):
-    --extensions-dir / $TOWER_EXTENSIONS_DIR → single dir (replaces path)
+    --extensions-dir / $TOWER_EXTENSIONS_DIR → single dir (replaces path and links)
     else: [global XDG <data>/tower/extensions, local <ws>/.tower/extensions]  (local wins)
   read <dir>/<name>/extension.toml manifests
+  admit installed winners, reserving their identities and public tool names
+  then revalidate workspace [extensions].linked package roots in array order
+  skip stale, unsafe, invalid, or conflicting links independently
   validate: activation=lazy + event subscriptions → rejected (no event replay)
   disabled (config [extensions] disabled) → never spawned
   activate:
     eager → SidecarHostAdapter::spawn now (required for event subscribers)
     lazy  → ExtensionSupervisor created; child spawned on first call
+
+External package validation (adapters/extension/package.rs) checks the manifest declaration,
+protocol version, package identity, SemVer version, capabilities, and contained executable without spawning it.
+The `tower extension check` command uses this validator; `link` also checks conflicts against
+installed winners and other valid links. The workspace link writer in
+`adapters/config/links.rs` locks `.tower`, rereads and validates configuration, appends the
+canonical package root, writes and syncs a staging file, and atomically renames it to
+`config.toml`. Discovery repeats package validation on daemon startup, so a link does not
+authorize an invalid package indefinitely. See the [external extension workflow](/tower/user-guide/develop-external-extension.md).
 
 Sidecar adapter (adapters/extension/ — SidecarHostAdapter : ExtensionInstance)
   spawn child process; send Initialize, read Initialized (tools/events/capabilities)
@@ -452,6 +613,13 @@ Every real adapter shares the same behavioral contract test suite as its in-memo
 (defined in `adapters/contract_tests.rs`). This ensures that swapping `InMemoryStorage`
 for `SledStorageAdapter` in production does not change observable semantics. Domain unit
 tests use only in-memory doubles — zero disk I/O.
+
+The public `extension_sdk::InMemoryTestHost` serves a different boundary: it invokes a Rust
+`Plugin`'s tool and event hooks directly with an instance-local `HostContext`. It validates the
+plugin descriptor, serves seeded workspace reads, enforces the capabilities passed to its
+constructor, and records edit proposals. Production sidecars still use the SDK's stdio context
+for JSON-RPC host calls; the test host does not run that transport or apply edits. See the
+[Rust extension test example](/tower/user-guide/author-rust-extension.md#test-a-plugin-without-starting-tower).
 
 ## Related pages
 

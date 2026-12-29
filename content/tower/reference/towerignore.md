@@ -5,14 +5,10 @@ source: "docs/towerignore.md"
 aliases: ["/tower/docs/reference/towerignore/"]
 ---
 
-> Status: implemented and stable. Startup reconciliation, forced reindex, and the live
-> watcher all honour `.towerignore` consistently (verified clean). One unrelated
-> footgun remains in the `tower init` CLI dispatch (see
-> [Known issue](#known-issue-cli-dispatch)).
-
-tower's file index is **authoritative and independent of git**. The walker no
+Tower's file index is **authoritative and independent of git**. The walker no
 longer consults `.gitignore`, `.git/info/exclude`, or the global gitignore. The
-**sole** source of ignore rules is a `.towerignore` file at the workspace root.
+user-level `.towerignore` applies before `.towerignore` files at the workspace
+root and in eligible subdirectories. These are the only index ignore-rule sources.
 
 This decouples what the agent/LLM can see from what git tracks: build output and
 secrets you keep out of the index are governed by tower, not inherited from
@@ -22,15 +18,22 @@ whatever happens to be in `.gitignore`.
 
 ## Behaviour
 
-- **Sole source.** Only `.towerignore` is read. Git ignore files are ignored
-  entirely (`git_ignore`, `git_exclude`, `git_global` are all off).
+- **Ignore sources.** Only user and workspace `.towerignore` files are read. Git
+  ignore files are ignored entirely (`git_ignore`, `git_exclude`, `git_global`
+  are all off).
+- **User-level defaults.** Tower reads `$XDG_CONFIG_HOME/tower/.towerignore` when
+  `XDG_CONFIG_HOME` is absolute and nonempty. Otherwise it reads
+  `$HOME/.config/tower/.towerignore` when `HOME` is available. If no path can be
+  determined or the file is absent, there are no user-level rules. The file's
+  patterns are rooted at each workspace root and apply to every workspace.
 - **Same syntax as `.gitignore`.** Glob patterns, directory patterns (`logs/`),
   prefix patterns (`logs/*`), and `!` negation to re-include a previously excluded
   path all work identically.
-- **Cascading per-directory (scan & reindex).** A `.towerignore` may live in any
-  subdirectory and applies to that subtree, exactly like nested `.gitignore` files —
-  during startup reconciliation and `tower_reindex`. The **live watcher** consults the root
-  file only; see [Watcher limitation](#watcher-limitation--root-towerignore-only).
+- **Cascading per-directory.** Workspace rules take precedence over user-level
+  rules; a later match wins, including `!` negation. A `.towerignore` may live in
+  any subdirectory and applies to that subtree, exactly like nested `.gitignore`
+  files. Startup reconciliation, `tower_reindex`, and Linux directory
+  subscriptions use these rules.
 - **Hidden files and `.git/` are always skipped**, independent of any
   `.towerignore` content. Symlinks are never followed.
 - **Honored outside a git repo.** Rules apply even when the workspace is not a git
@@ -44,17 +47,32 @@ whatever happens to be in `.gitignore`.
 
 ### When `.towerignore` is absent
 
-tower **does not fail**. It prints a one-time warning to stderr and indexes
-**everything except `.git/` and hidden files**:
+If the workspace file is absent, Tower uses the user-level rules alone. If both
+files are absent, Tower does not fail: it warns on stderr and indexes everything
+except `.git/` and hidden files:
 
 ```
 tower: warning — no .towerignore found at <workspace>; indexing all non-hidden
 files. Run `tower init` to scaffold one.
 ```
 
-The warning fires **once per boot** (at the public entry point, not inside the
-shared walker), so every startup against a workspace with no `.towerignore`
-re-emits it — a persistent reminder, not a one-shot suppressed after the first run.
+The warning fires once per boot when neither file exists. A present user-level
+file suppresses the warning even when the workspace file is absent.
+
+### When `.towerignore` is invalid
+
+A malformed user-level file causes path classification to return
+`PathExclusionError::PolicyEvaluation`. Filesystem walks warn and skip that
+file as a whole; they do not apply its valid lines. Correct the file before
+relying on its exclusions. Workspace `.towerignore` parse failures also cause
+policy evaluation errors during classification.
+
+### Compatibility with earlier versions
+
+If no user file exists, existing workspaces retain their previous ignore
+behavior. If you already have a file at the user-level path, its rules now
+apply to every workspace. Add `!` overrides in a workspace file where those
+defaults should not apply, or remove the shared rule from the user file.
 
 ---
 
@@ -63,17 +81,17 @@ re-emits it — a persistent reminder, not a one-shot suppressed after the first
 **Existing workspaces that relied on `.gitignore` to keep files out of the index
 will see their index grow.** Anything previously excluded only by `.gitignore`
 (for example `target/`, `node_modules/`, `dist/`, build caches, and crucially any
-secrets) is now indexed and therefore visible to the agent/LLM — until you add a
-`.towerignore`.
+secrets) is now indexed and therefore visible to the agent/LLM — until you add an
+applicable `.towerignore`.
 
 **Migration:** run `tower init` at the workspace root to scaffold a default
-`.towerignore`, then add any project-specific patterns. If you previously curated
-a `.gitignore` for index hygiene, copy the relevant exclusion patterns across —
-they use the same syntax.
+`.towerignore`, then add any project-specific patterns. Put rules shared by all
+workspaces in the user-level file; keep project-specific rules in the workspace
+file. If you previously curated a `.gitignore` for index hygiene, copy the
+relevant exclusion patterns across — they use the same syntax.
 
-> Secrets first. Re-add patterns for `.env`, key material, and credential
-> directories before running the engine against an untrusted agent, since these
-> are now indexed by default when no `.towerignore` is present.
+Exclude non-hidden credentials and generated files before starting Tower.
+Hidden paths such as `.env` are already excluded by the hidden-file rule.
 
 ---
 
@@ -83,8 +101,13 @@ they use the same syntax.
 tower init
 ```
 
-Creates `.towerignore` at the resolved workspace root. It **refuses to overwrite**
-an existing file (exits non-zero, leaving your edits untouched).
+Creates `.towerignore` at the resolved workspace root when absent. If a regular
+`.towerignore` already exists, Tower leaves it unchanged, prints a note, creates a missing
+`.tower/config.toml`, synchronizes the agent instructions, and exits successfully. A second
+run with both files present also succeeds. If the existing `.towerignore` is a directory or
+another non-regular file, initialization fails before creating the configuration or
+synchronizing instructions. See [initialization](/tower/user-guide/configuration.md#initialize-without-overwriting-files)
+for the diagnostic and recovery steps.
 
 ### Default template
 
@@ -127,54 +150,49 @@ workspace/
     └── .towerignore      # additional rules scoped to crates/ast/
 ```
 
----
-
-## Watcher limitation — root `.towerignore` only
-
-The **live watcher** evaluates events against the **root** `<workspace>/.towerignore`
-only. Nested per-directory `.towerignore` files are **honoured by startup reconciliation
-and by `tower_reindex`** (the `ignore` crate's `WalkBuilder` cascades them), but the
-watcher's runtime filter does **not** consult them. A file matched solely by a nested
-`.towerignore` is therefore excluded on a scan/reindex but could be (re)indexed by a
-live event until the next reindex.
-
-**Why this is safe for the default template.** The default `.towerignore` secret
-globs are **un-anchored** — `*.key`, `*.pem`, and `secrets/` have no leading `/`, so
-the `ignore` crate matches them at **any depth** from the single root file. A secret
-named `crates/ast/secrets/foo` or `deep/nested/id_rsa.pem` is caught by the root rule
-alone; no nested file is required to protect it. The limitation only bites
-project-specific rules that exist _exclusively_ in a nested `.towerignore` and have no
-equivalent at the root — and never the built-in secret protection.
-
-> Recommendation: keep secret patterns at the **root** `.towerignore`. Reserve nested
-> files for scoped, non-security exclusions (and run `tower_reindex` after adding one
-> so the live watcher's view matches).
+For example, if the user file contains `*.log` and the workspace root file
+contains `!keep.log`, `keep.log` is eligible while `debug.log` remains excluded.
+To reopen a directory excluded by a user rule such as `node_modules/`, negate
+the directory in the workspace file with `!node_modules/`.
 
 ---
 
-## Known issue (CLI dispatch)
+## Linux watcher subscriptions
 
-`tower init` is currently detected by scanning argv for the literal token `init`
-anywhere after the program name. A flag value or path equal to `init` (for
-example `tower --workspace-dir init`) spuriously triggers scaffolding instead of
-the intended command. This is a pre-existing loose-arg-scanning pattern, not a
-regression of the ignore walker, but it must be resolved (proper positional
-subcommand parsing) before `.towerignore` is declared stable.
+On Linux, Tower places a nonrecursive inotify watch on the workspace root and
+each directory eligible for indexing. It does not subscribe to excluded
+directory trees, including trees excluded by a nested `.towerignore`. This
+reduces inotify watch use for ignored build output such as `target/`. A watched
+directory can still contain ignored files; the event processor filters those
+events before indexing. `.gitignore` alone does not exclude a directory.
+
+For example, with `target/` in the root `.towerignore`, `target/project/` has no
+watch. Moving `target/project/` to `project/` makes Tower subscribe to the
+eligible tree and reconcile its existing files. Moving it back removes its
+subscriptions and indexed files. New directories and changes to an applicable
+workspace or user-level `.towerignore` also update subscriptions and reconcile
+the index. Tower watches the user file and its existing parent directories so
+creation, replacement, and edits can be observed. Other watcher backends retain a
+recursive watch on the workspace root.
 
 ---
 
 ## Implementation notes
 
-- Walker: `crates/core_engine/src/adapters/fs/scan.rs` — `workspace_walker()`
-  configures the `ignore` crate's `WalkBuilder` (git off, custom ignore filename
-  on, cascading nested files). Shared by startup reconciliation and the forced
-  `tower_reindex` path so both apply identical rules.
-- Live watcher filter: the `NotifyWatcherAdapter` applies the same ignore + hidden
-  rules at event time using the **root** `.towerignore` only (no nested-file
-  cascade — see [Watcher limitation](#watcher-limitation--root-towerignore-only)).
-  Create/modify events that match are skipped; a path that newly matches is removed
-  from the index.
+- Walker: `WorkspacePathExclusion::walk_builder` in
+  `crates/core_engine/src/adapters/fs/path_exclusion.rs` configures the `ignore`
+  crate's `WalkBuilder` (git off, user ignore file before cascading workspace
+  files). Classification seeds its matcher with user rules and rereads the file
+  on each classification. Startup reconciliation, forced reindex, and the Linux
+  directory-watch manager use this eligibility walk.
+- Live watcher: `DirectoryWatches` in
+  `crates/core_engine/src/adapters/watcher/directory_watches.rs` manages Linux
+  subscriptions. `EventProcessor` filters ignored events within watched
+  directories. The watcher worker reconciles the index when a directory moves
+  across the eligibility boundary or an ignore file changes. Events from user
+  ignore paths outside the workspace trigger reconciliation without staging
+  those paths as workspace files.
 - Constants: `TOWERIGNORE_FILE_NAME` (`.towerignore`) and `DEFAULT_TOWERIGNORE`
   (the template above).
 - The absent-file warning (`warn_if_towerignore_absent`) lives in the public entry
-  points, not in the shared walker, so it is emitted once per boot.
+  points, not in the shared walker, and checks for both user and workspace files.

@@ -88,6 +88,12 @@ matches returns an empty result with the same project identity. The active
 workspace remains the caller's context, so paths in the result are not rewritten
 to absolute paths.
 
+When forwarding `tower_find_file`, pass `query` and optionally `limit` (1–1000)
+inside `arguments`. The nested `result` follows the target project's
+[filename search response](/tower/reference/mcp-tools.md#tower_find_file):
+`paths`, aligned `match_kinds`, and a pre-limit `total` without `scope`, or
+ranked `results` with `match_kind` and `total` when scoped.
+
 ## Understand the safety boundary
 
 Only explicitly classified read-only native tools can be routed. File creation,

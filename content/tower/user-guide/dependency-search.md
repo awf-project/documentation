@@ -55,14 +55,21 @@ For filename search, use the same shape with `query`:
 {
   "name": "tower_find_file",
   "arguments": {
-    "query": "pool",
-    "scope": { "workspace": false, "dependencies": true }
+    "query": "*.rs",
+    "scope": { "workspace": false, "dependencies": true },
+    "limit": 20
   }
 }
 ```
 
 The two scope flags are required whenever `scope` is present. Omitting `scope`
-preserves the workspace-only response and its legacy shape. Setting both flags to
+keeps workspace-only search, with `paths`, aligned `match_kinds`, and `total` in
+its response. Scoped filename results include `total` and a `match_kind` for
+each result. `limit` is optional (1–1000); without it, Tower returns all hits.
+With both sources selected, the best workspace and dependency hits are ranked
+together before the limit applies. A file name such as `Client.rs` in a dependency
+can therefore precede a fuzzy workspace hit for the same query. `total` counts
+all matches before truncation. Setting both scope flags to
 `false` returns no hits but still returns the current dependency report.
 
 ## Interpret origins and locators
@@ -74,9 +81,15 @@ Scoped results identify ownership explicitly:
   "locator": "dependency://library/src/pool.rs",
   "path": "src/pool.rs",
   "origin": "dependency",
-  "root_id": "library"
+  "root_id": "library",
+  "match_kind": "glob"
 }
 ```
+
+This example result is for the `*.rs` query above. Earlier scoped results did
+not include `match_kind` or `total`; consumers validating the full response
+must accept these fields. See the [filename search reference](/tower/reference/mcp-tools.md#tower_find_file)
+for glob syntax, ranking, and invalid-argument behavior.
 
 Dependency locators are canonical and read-only. Mutating tools and formatter
 requests reject them before accessing writable storage or a formatter queue. A

@@ -8,6 +8,13 @@ The first-party `agent_memory` sidecar stores explicit, structured project knowl
 capture terminal transcripts or conversation history automatically. Install the sidecar with the
 other Tower extensions, then use the `tower_memory_*` tools through any MCP client.
 
+If an installed `agent_memory` extension cannot receive host-owned storage, Tower leaves its
+declared tools available but does not start the sidecar. A call returns `result.isError: true`.
+Read `result.structuredContent.reason` to diagnose the denial. Check
+that its `extension.toml` declares `[capabilities] required = ["agent_memory_storage"]` and that
+the workspace root exists and can be resolved. See [storage denial errors](/tower/reference/extensions.md#agent-memory-storage-denial)
+for the exact reasons and response fields.
+
 ## Configure persistence and privacy
 
 The default configuration uses durable, project-scoped storage. Choose a fallback policy when the
