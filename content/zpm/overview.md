@@ -9,7 +9,7 @@ Large Language Models with a Prolog inference engine for deterministic logical r
 
 ## Features
 
-- CLI entrypoint with `init`, `serve`, `upgrade`, and all 29 MCP tools exposed as subcommands (e.g. `zpm remember-fact`, `zpm query-logic`)
+- CLI entrypoint with `init`, `serve`, `upgrade`, and all 30 MCP tools exposed as subcommands (e.g. `zpm remember-fact`, `zpm query-logic`)
 - Self-upgrade via `zpm upgrade` with SHA256 verification, atomic install, and `--channel stable|dev` selection
 - Per-project `.zpm/` directory for isolated configuration and persistence
 - MCP protocol version `2026-07-28` over STDIO transport with `server/discover`
@@ -26,7 +26,6 @@ Large Language Models with a Prolog inference engine for deterministic logical r
 - Knowledge base persistence: durable storage via write-ahead journal and fresh-engine-validated snapshots with automatic recovery
 - Named memory segments for domain-isolated knowledge bases with independent WAL/snapshot persistence, read-only mount mode, project and global scope, cross-memory queries via Prolog module qualification, and discoverable `memory` selectors in MCP schemas and CLI help
 - Persistent mount manifest (`.zpm/mounts.json`) for durable memory configuration across CLI invocations
-- Documentation site with Hugo/Thulite (Doks) and GitHub Pages auto-deployment
 - Zero external runtime dependencies (statically linked, including Prolog library)
 
 ## Quick Start
@@ -82,7 +81,7 @@ The built binary is located at `zig-out/bin/zpm`.
 # Display help (zpm with no args also prints help, but exits 1)
 zpm --help
 
-# Show version (use the subcommand; --version/-v fall through to help)
+# Print the installed version to standard output
 zpm version
 
 # Initialize a project directory
@@ -134,13 +133,15 @@ Add zpm to your MCP client configuration. For example, in Claude Code's `setting
 | Command | Description |
 |---------|-------------|
 | `make build` | Build the server binary |
-| `make check` | Run all checks (lint + test + e2e) |
+| `make quality` | Run all checks (format check, unit tests, and functional tests) |
 | `make clean` | Remove build artifacts |
 | `make fmt` | Format source code |
-| `make functional-test` | Run end-to-end MCP protocol tests |
+| `make functional-test` | Build ZPM and run the MCP, upgrade, and CLI suites |
 | `make lint` | Check formatting |
 | `make test` | Run unit tests (inline Zig tests) |
 | `make upgrade-test` | Run upgrade end-to-end tests |
+
+In the ZPM repository, CI runs `zig build test` followed by `make functional-test`. To run both suites and check formatting locally, use `make quality`. The functional tests require Bash, `jq`, Python 3, and curl.
 
 ## MCP Tools
 
@@ -148,6 +149,7 @@ Add zpm to your MCP client configuration. For example, in Claude Code's `setting
 |------|-------------|-----------|
 | `assume_fact` | Assert a fact under a named assumption with automatic justification tracking | `assumption` (string, required), `fact` (string, required), `memory` (string, optional) |
 | `clear_context` | Clear all facts from the knowledge base matching a pattern | `category` (string, required), `memory` (string, optional) |
+| `check_kb_initialized` | Report active knowledge-base state and scan a project directory for initialization artifacts | `project_root` (string, optional) |
 | `create_memory` | Create a named memory segment backed by a dedicated Prolog module | `name` (string, required), `scope` (string, optional) |
 | `define_rule` | Assert a Prolog rule into the knowledge base | `head` (string, required), `body` (string, required), `memory` (string, optional) |
 | `echo` | Returns the provided message (health-check) | `message` (string, required) |
@@ -178,7 +180,7 @@ Add zpm to your MCP client configuration. For example, in Claude Code's `setting
 
 ## Documentation
 
-Browse the documentation online at **https://docs.awf-project.ai/zpm/** or in the [`docs/`](/zpm/_index.md) directory:
+The [ZPM documentation](/zpm/_index.md) includes these guides and references:
 
 - [Project Brief](/zpm/project-brief.md) -- Vision and objectives
 - [Getting Started](/zpm/getting-started/_index.md) -- Build, install, and first steps
@@ -186,16 +188,11 @@ Browse the documentation online at **https://docs.awf-project.ai/zpm/** or in th
 - [Snapshot recovery](/zpm/user-guide/persistence.md#recover-an-invalid-snapshot-safely) -- Repair snapshots created by affected versions
 - [ADR](/zpm/adr/_index.md) -- Architecture Decision Records
 
-To preview the documentation site locally:
+To update these pages, edit `content/zpm/` in the shared AWF documentation repository. See [Documentation Site Configuration](/zpm/reference/site-config.md) for preview and publishing commands.
 
-Install Hugo 0.169.0, Node.js 26, and the native [Dart Sass CLI](https://gohugo.io/functions/css/sass/#dart-sass) 1.108.1 first.
-Ensure `hugo` and `sass` are on `PATH`; Thulite 3 requires Dart Sass with the embedded protocol.
+## Contributing
 
-```bash
-cd site && npm ci && npm run dev
-```
-
-Run `npm run build` from `site/` for the production build used by CI.
+See the [ZPM contributor guide](https://github.com/awf-project/zpm/blob/main/CONTRIBUTING.md) for development setup, issue reports, and pull requests. Clone with `--recurse-submodules` to include Trealla Prolog, then run `make quality` from the ZPM repository root before opening a pull request. This target replaces the former `make check` target in ZPM; the documentation repository still uses `make check` for its site build and link checks.
 
 ## License
 

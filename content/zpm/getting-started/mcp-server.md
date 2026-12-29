@@ -56,7 +56,7 @@ Create a `.zpm/` project directory:
 zig-out/bin/zpm init
 ```
 
-This creates the `.zpm/` directory with `kb/` (for Prolog source files) and `data/` (for runtime persistence). You can place `.pl` files in `.zpm/kb/` to have them loaded automatically on server startup.
+This creates the `.zpm/` directory with `kb/` (for Prolog source files) and `data/` (for runtime persistence). It also adds a ZPM MCP tool table to an existing `AGENTS.md`, otherwise an existing `CLAUDE.md`, or creates `AGENTS.md` when neither exists. You can place `.pl` files in `.zpm/kb/` to have them loaded automatically on server startup. See [Project Initialization](/zpm/user-guide/project-init.md#idempotent-initialization) for how reruns update the table.
 
 ## 3. Configure in Your MCP Client
 

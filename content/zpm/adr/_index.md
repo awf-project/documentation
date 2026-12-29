@@ -57,11 +57,10 @@ Numbers are never reused. If a decision is reversed, the original ADR is marked 
 
 ## Creating a New ADR
 
-1. Find the next number: `ls docs/ADR/ | grep -oP '^\d+' | sort -n | tail -1` + 1
-2. Copy the template: `cp docs/ADR/.template.md docs/ADR/NNNN-short-name.md`
-3. Fill in all sections
-4. Update this index
-5. Submit for review
+1. Find the next unused number in `content/zpm/adr/` in the shared documentation repository.
+2. Copy `content/zpm/adr/decision-template.md` to `content/zpm/adr/NNNN-short-name.md` and give the new page a stable slug.
+3. Fill in all sections, then link the new decision from this index.
+4. Run `make check` in the documentation repository and submit the changes for review.
 
 ## Pre-Merge Checklist
 

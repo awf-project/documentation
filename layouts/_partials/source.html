@@ -1,1 +1,9 @@
-{{ with .Params.source }}<p class="source"><a class="original-document" href="https://github.com/awf-project/{{ $.Section }}/blob/main/{{ . }}">View original on GitHub</a></p>{{ end }}
+{{- with .Params.source -}}
+  {{- $ref := "main" -}}
+  {{- if hasPrefix . "docs/" -}}
+    {{- with index $.Site.Params.archivedDocsRefs $.Section -}}
+      {{- $ref = . -}}
+    {{- end -}}
+  {{- end -}}
+  <p class="source"><a class="original-document" href="https://github.com/awf-project/{{ $.Section }}/blob/{{ $ref }}/{{ . }}">View original on GitHub</a></p>
+{{- end -}}

@@ -115,6 +115,12 @@ Status includes:
 - `last_snapshot` — Name and timestamp of the most recent snapshot
 - `mode` — "normal" (persistence active) or "degraded" (persistence unavailable, in-memory only)
 
+## Atomic predicate rename recovery
+
+`rename_predicate` uses a transaction coordinator in `.zpm/data/` to commit changes across the target memory and any writable memories whose qualified references are propagated. Each memory retains its own WAL. The coordinator records the transaction state and a generation so another server can refresh stale mounted memories before planning a rename. If a participant write fails, ZPM restores the before image for every participant. At startup, it recovers interrupted renames before handling new requests.
+
+If a participant needed for recovery is unavailable, the transaction remains pending. Both a rename preview and an apply call return `Atomic rename recovery pending: memory=<name>; state=<state>`. Restore access to the named memory and restart or retry so recovery can complete. Do not edit the transaction record or participant journals while servers are running. See [Rename Predicates Safely](/zpm/user-guide/rename-predicate.md) for the operation's scope and read-only behavior.
+
 ## Degraded Mode
 
 If the persistence directory is not writable, zpm starts in **degraded mode**:

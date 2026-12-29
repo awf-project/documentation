@@ -62,6 +62,9 @@ def main():
                 errors["Redirect outside production site"].add(source)
         for link in page.links:
             url = urlsplit(urljoin(urljoin(BASE, source), link))
+            if url.netloc == "github.com" and url.path.startswith((
+                    "/awf-project/zpm/blob/main/docs/", "/awf-project/zpm/tree/main/docs/")):
+                errors[source].add(link)
             if url.netloc != urlsplit(BASE).netloc:
                 continue
             path = unquote(url.path)

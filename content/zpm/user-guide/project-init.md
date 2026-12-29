@@ -9,6 +9,42 @@ aliases: ["/zpm/docs/user-guide/project-initialization/"]
 
 Before using `zpm serve`, you must initialize a project directory with the `.zpm/` structure.
 
+## Check Before Adding Knowledge
+
+For a new project, [run `zpm init`](#quick-start) first. From an initialized project, run the read-only diagnostic to decide what knowledge to add.
+
+```bash
+zpm check-kb-initialized
+zpm check-kb-initialized --project-root /path/to/your/project
+```
+
+In a new directory with only a `README.md` before `zpm init`, the first command reports both the README and the generated `AGENTS.md`. Even without a README, that instruction file alone triggers `brownfield_init_recommended` while the knowledge base is empty.
+
+```json
+{
+  "kb_state": {
+    "empty": true,
+    "predicates_count": 0,
+    "facts_count": 0,
+    "assumptions_count": 0,
+    "last_snapshot": null,
+    "last_snapshot_at": null
+  },
+  "detected_artifacts": {
+    "adrs": [],
+    "agent_instructions": ["AGENTS.md"],
+    "readme": ["README.md"],
+    "manifests": [],
+    "ci": []
+  },
+  "recommendation": "brownfield_init_recommended"
+}
+```
+
+`kb_populated_no_action` means the active knowledge base has facts or assumptions. If it is empty, `brownfield_init_recommended` means recognized project artifacts were found; `greenfield_ready` means none were found. These are recommendations only: the diagnostic does not initialize a project, import files, or change knowledge. Use `zpm init` to create the `.zpm/` structure where needed, then add knowledge through the usual tools.
+
+The knowledge-base counts come from the active ZPM engine. `--project-root` changes only which directory is scanned for artifacts; it does not load a different project's knowledge base. Without it, the scan starts in the process's current working directory. Artifact results are sorted paths relative to that directory, and artifact file contents are not read. See the [MCP tool contract](/zpm/reference/mcp-tools.md#check-kb-initialized-tool) for the exact artifact categories, state fields, and errors.
+
 ## Quick Start
 
 Initialize your project:
@@ -29,6 +65,8 @@ ls -la .zpm/
 ```
 
 Then configure your MCP client to spawn `zpm serve` — see [Configure in Your MCP Client](/zpm/getting-started/mcp-server.md#3-configure-in-your-mcp-client) in the Getting Started guide.
+
+`zpm init` also writes MCP tool guidance into one instruction file in the current directory. If `AGENTS.md` exists, ZPM updates it. Otherwise, it updates an existing `CLAUDE.md`; if neither exists, it creates `AGENTS.md`. When both exist, `CLAUDE.md` is left untouched. The generated `## ZPM MCP Usage` section contains an intent-to-tool table derived from the same registry used by MCP `tools/list`. Tool names appear without client-specific prefixes.
 
 ## What `.zpm/` Contains
 
@@ -59,19 +97,23 @@ Contains runtime-only files that should not be committed:
 ```
 .zpm/data/
   journal.wal           # Write-ahead log of all mutations
-  snapshot.lock         # Snapshot creation lock
+  memory-transaction.lock  # Coordinates predicate renames
 ```
 
 The `.gitignore` file automatically excludes this directory.
 
 ## Idempotent Initialization
 
-Running `zpm init` multiple times is safe — it only creates the directory structure if it doesn't already exist:
+Run `zpm init` again after upgrading ZPM to refresh its MCP tool table. An existing `.zpm/` knowledge base is preserved, while the selected instruction file may change:
 
 ```bash
-zpm init    # Creates .zpm/, kb/, data/, .gitignore
-zpm init    # Prints "Project already initialized" and exits with 0
+zpm init    # Prints "Initialized .zpm/ project directory" on first run
+zpm init    # Prints ".zpm/ project directory already initialized" on later runs
 ```
+
+ZPM appends the guidance to an instruction file without a generated section, adding a newline first if needed. If the file contains exactly one `<!-- zpm:mcp:start -->` and one later `<!-- zpm:mcp:end -->`, ZPM replaces that delimited block; content before and after it stays intact. A rerun with current guidance leaves the file unchanged. When a change is needed, ZPM replaces the file atomically and preserves its permissions.
+
+Previously, rerunning `zpm init` on an initialized project returned without editing instructions. If your workflow depends on that behavior, review the selected instruction file before rerunning: any text inside the ZPM markers is managed by ZPM. Put custom instructions outside the markers. No new flag is needed to refresh guidance.
 
 ## Per-Project Isolation
 
@@ -141,6 +183,10 @@ hint: run 'zpm init' to initialize a project
 **"Permission denied" during init**
 - Check write permissions in the current directory: `ls -ld .`
 - Ensure the filesystem is writable
+
+**Instruction synchronization fails during init**
+- If the diagnostic names `marker validation: AmbiguousInstructionMarkers`, fix unmatched, reversed, nested, or duplicate `<!-- zpm:mcp:start -->` / `<!-- zpm:mcp:end -->` markers in the selected instruction file, then rerun `zpm init`. ZPM leaves that file unchanged when marker validation fails.
+- For a write or rename failure, check the selected file and its parent directory permissions. The diagnostic identifies the file and failing stage. ZPM leaves the existing instruction file intact if replacement fails; on a first run, `.zpm/` may already have been created before this error. Rerun after fixing the problem.
 
 **Degraded mode (in-memory only persistence)**
 - `.zpm/data/` exists but is read-only
