@@ -5,7 +5,9 @@ aliases: ["/cli/docs/user-guide/plugins/"]
 ---
 
 
-AWF supports plugins to extend functionality with custom operations. AWF ships with **built-in plugins** for HTTP requests, GitHub operations, and notifications, and supports **external RPC plugins** for additional integrations.
+AWF supports plugins to extend functionality with custom operations. AWF ships with **built-in plugins** for HTTP requests, GitHub operations, and `notify.send` notifications, and supports **external RPC plugins** for additional integrations. The optional [Notifier plugin](/cli/plugins/notifier.md) provides adapter-backed `notifier.*` operations; the optional [Tracker plugin](/cli/plugins/tracker.md) provides adapter-backed `tracker.*` issue operations.
+
+Plugin authors can publish versioned, static operation and step forms in a manifest without starting the plugin. See [plugin authoring metadata](/cli/user-guide/plugin-authoring.md) and [schema catalog discovery](/cli/user-guide/workflow-schemas.md#discover-schemas-and-authoring-metadata).
 
 ## Built-in GitHub Plugin
 
@@ -251,11 +253,14 @@ External plugins are standalone executables that communicate with AWF via RPC (H
 
 ### Plugin Directory
 
-AWF discovers plugins from:
+AWF discovers plugins from the project directory first, then the global data directory:
 
 ```
+.awf/plugins/                   # Current project
 $XDG_DATA_HOME/awf/plugins/     # Default: ~/.local/share/awf/plugins/
 ```
+
+`AWF_PLUGINS_PATH` overrides runtime discovery. A global installation can exist on disk but remain unavailable to AWF when this override excludes the global directory.
 
 Each plugin must have:
 - A `plugin.yaml` manifest file
@@ -294,8 +299,9 @@ config:
 | `version` | string | Yes | Semantic version |
 | `description` | string | No | Brief description |
 | `awf_version` | string | Yes | AWF version constraint (semver) |
-| `capabilities` | array | Yes | List: `operations`, `step_types`, `validators`, `events` |
+| `capabilities` | array | Yes | List: `operations`, `step_types`, `validators`, `events`, `delegation` |
 | `events` | object | No | Event subscriptions and emissions (see [Plugin Events](#plugin-events)) |
+| `delegation.allow` | array of strings | No | Exact `<plugin>.<operation>` names this plugin may call through the host; requires the `delegation` capability |
 | `config` | object | No | Configuration schema |
 
 #### Config Field Schema
@@ -346,6 +352,7 @@ Explicit versions use `owner/repo@version` syntax and must be exact SemVer value
 |------|-------------|
 | `--pre-release` | Include alpha/beta/rc versions in resolution |
 | `--force` | Overwrite an existing installation |
+| `--global` | Install in `$XDG_DATA_HOME/awf/plugins/`, regardless of local directories or `AWF_PLUGINS_PATH` |
 
 **Examples:**
 
@@ -361,7 +368,16 @@ awf plugin install myorg/awf-plugin-jira --pre-release
 
 # Reinstall (overwrite existing)
 awf plugin install myorg/awf-plugin-jira --force
+
+# Install once for use across projects
+awf plugin install myorg/awf-plugin-jira --global
 ```
+
+Without `--global`, AWF uses the configured plugin directory when one is set. Otherwise it selects the first existing plugin root, checking `.awf/plugins/` before the global directory. If neither exists, it creates the local root. This retains the previous implicit selection behavior. `--global` always selects the XDG global root; a failure to create or install there does not redirect the installation elsewhere. `--force` replaces only the selected copy. A local copy of the same plugin takes precedence during discovery.
+
+AWF stages and verifies the archive, manifest, and executable before replacing the selected copy. It saves the source and binary checksum as part of installation. On a recoverable preparation, cancellation, or state persistence failure, AWF restores the previous copy. If cleanup fails after a successful commit, AWF reports that the plugin was installed but post-install cleanup needs attention; inspect the installation before retrying.
+
+Successful text output includes the installed version, scope, destination, and enabled state. A new plugin is enabled by default, while reinstalling preserves its existing enabled state. JSON output has `plugin`, `version`, `scope`, `destination`, and `enabled` fields; quiet output prints the destination path.
 
 The `owner/repo[@version]` argument must be a GitHub repository path (not a URL). The repository must contain GitHub Releases with `.tar.gz` assets matching the AWF naming convention (see [Release Asset Naming](#release-asset-naming)).
 
@@ -380,11 +396,11 @@ awf plugin list --operations
 awf run examples/demo.yaml
 ```
 
-The MVP supports `--kind operation`. If `--kind` is omitted, AWF uses the operation scaffold. The generated repository includes source code, tests, a manifest, local install targets, package and checksum targets, a demo workflow, a README, and a GitHub Actions release workflow.
+The supported kinds are `operation` and `canonical-port`. If `--kind` is omitted, AWF uses the operation scaffold. The generated repository includes source code, tests, a manifest, local install targets, package and checksum targets, a demo workflow, a README, and a GitHub Actions release workflow.
 
 `awf-plugin-example` is the distribution name used for the repository, binary, install directory, and release assets. The generated manifest uses the runtime plugin id `example`, so workflow operation references use `example.echo`.
 
-The scaffold `kind` selects a starter repository shape. Manifest `capabilities` describe what the installed plugin exposes at runtime. The generated operation template advertises `operations`; planned future kinds include `canonical-port`, `adapter`, `direct-integration`, `hybrid`, `validator`, `step-type`, `event-listener`, and `full`.
+The scaffold `kind` selects a starter repository shape. Manifest `capabilities` describe what the installed plugin exposes at runtime. Both templates advertise `operations`. The `canonical-port` template provides an injected notification adapter interface, an offline mock, explicit input and output schemas, contract tests, and a `send` demo. Its public operation name derives from the runtime ID: `awf-plugin-alerts` exposes `alerts.send`. See the [canonical-port tutorial](/cli/getting-started/first-plugin.md#try-the-canonical-port-scaffold). The separate [Notifier plugin](/cli/plugins/notifier.md) delegates four operations to installed adapters; generating a canonical port does not install or configure that plugin.
 
 #### Update a Plugin
 
@@ -395,6 +411,8 @@ awf plugin update <name>
 ```
 
 AWF fetches the latest release from the plugin's source repository, verifies the checksum, and performs an atomic replacement.
+
+When local and global copies share a name, update targets the first discovered copy. It keeps the other installation and its checksum intact.
 
 **Flags:**
 
@@ -423,6 +441,8 @@ awf plugin remove <name>
 ```
 
 AWF shuts down the plugin process, removes the plugin directory, and clears its state.
+
+When multiple copies share a name, removal targets the first discovered copy. Without `--keep-data`, AWF removes that copy's checksum while retaining the other copy's checksum and shared settings.
 
 **Flags:**
 
@@ -489,20 +509,9 @@ awf plugin verify jira
 awf plugin verify jira --update
 ```
 
-The verify command checks the SHA-256 checksum of each plugin binary against a stored value. For plugins installed via `awf plugin install`, the checksum is recorded automatically at install time. For manually placed or locally-built plugins, use `--update` to compute and store their checksums.
+The verify command checks the SHA-256 checksum of each plugin binary against a stored value for that installation path. With a name, it checks the first discovered copy; without names, it checks installed copies across discovery roots. For plugins installed via `awf plugin install`, the checksum is recorded automatically at install time. For manually placed or locally-built plugins, use `--update` to compute and store their checksums. `--update` approves only the selected copy's current binary. Local and global copies can retain different trusted checksums. If one copy is enrolled and another copy of the same name is not, enroll the second copy before running it; its checksum cannot be inferred from the first.
 
-**Output example:**
-
-```
-Plugin                Status   Expected Hash                          Actual Hash                            
-awf-plugin-jira       ✓ pass   a3f9d4c5e8b2f1g7h8i9j0k1l2m3n4o5p   a3f9d4c5e8b2f1g7h8i9j0k1l2m3n4o5p
-awf-plugin-metrics    ✗ fail   b2e8c3d7f6a4h5i9j2k3l4m5n6o7p8q9r   x1y2z3a4b5c6d7e8f9g0h1i2j3k4l5m6n7
-awf-plugin-custom     ! miss   (no stored checksum)                   c9h8i7j6k5l4m3n2o1p0q1r2s3t4u5v6w
-```
-
-- **✓ pass** - Binary matches the stored checksum (integrity verified)
-- **✗ fail** - Binary does not match; the plugin may be corrupted or tampered with
-- **! miss** - No checksum stored; plugin will launch without verification (use `--update` to enable verification)
+Verification reports `PASS` for a matching binary, `FAIL` for a mismatch, and `MISSING` when no checksum is stored. Use `--update` to enroll a trusted binary.
 
 ### Plugin Security
 
@@ -526,27 +535,13 @@ AWF verifies the SHA-256 checksum of each plugin binary before launching it. Thi
 **When verification happens:**
 - For plugins installed via `awf plugin install`: checksum is verified automatically at runtime using the stored value from install time
 - For manually placed plugins: use `awf plugin verify --update` to enable checksum verification
+- Historical name-only checksum state remains readable. Once installation-specific checksums are recorded, AWF verifies each enrolled copy against its own stored value.
 
 **When verification is skipped:**
 - Plugins without a stored checksum launch with a warning recommending checksum verification
 - This allows existing plugins installed before this feature to continue functioning
 
-**Example: Detecting a Tampered Plugin**
-
-```bash
-# After installing a plugin, its checksum is stored
-$ awf plugin install myorg/awf-plugin-jira
-✓ Installed awf-plugin-jira v1.2.0
-
-# If the binary is modified later (e.g., by disk corruption or supply chain attack)
-$ echo "malware" >> ~/.local/share/awf/plugins/awf-plugin-jira/awf-plugin-jira
-$ awf run my-workflow
-Error: plugin "awf-plugin-jira" checksum mismatch
-  Expected: a3f9d4c5e8b2f1g7h8i9j0k1l2m3n4o5p
-  Actual:   x1y2z3a4b5c6d7e8f9g0h1i2j3k4l5m6n7
-
-# The plugin is refused and workflow execution stops
-```
+For example, after installing `myorg/awf-plugin-jira --global`, run `awf plugin verify jira` in a project without a local copy. If the global binary changes, verification reports `FAIL` and runtime refuses the mismatched binary. With a local copy present, the named command selects the local copy first.
 
 #### Plugin Output Forwarding
 
@@ -702,8 +697,59 @@ Use the generated repository as the supported authoring baseline. The checked-in
 | `sdk.GetIntDefault(inputs, key, default)` | Extract integer input with fallback |
 | `sdk.GetBoolDefault(inputs, key, default)` | Extract boolean input with fallback |
 | `sdk.OperationSchemaProvider` | Optional interface for input/output metadata used by docs, validation, and MCP exposure |
+| `sdk.StreamingOperationProvider` | Optional `HandleOperationStream` implementation for live operation stdout and stderr |
+| `sdk.StreamingStepTypeHandler` | Optional `ExecuteStepStream` implementation for live custom step stdout and stderr |
 | `sdk.EventSubscriber` | Interface for receiving events (`Patterns()` + `HandleEvent()`) |
 | `sdk.Event` | SDK event struct with ID, Type, Source, Metadata, Payload |
+
+Implement a streaming interface alongside its existing unary handler. AWF uses `HandleOperationStream(ctx, name, inputs, write)` or `ExecuteStepStream(ctx, request, write)` when a CLI run requests `--output streaming` or `--output buffered`; older hosts and silent runs still use `HandleOperation` or `ExecuteStep`. Call `write(sdk.ExecutionOutput{Stream: sdk.ExecutionOutputStreamStdout, Data: chunk})` for stdout, or use `ExecutionOutputStreamStderr` for stderr. Finish all writes before returning the final result. The SDK divides output into transport chunks of at most 64 KiB. Keep capture and result data in the plugin handler if the workflow needs to read them: live output is a display channel, not a replacement for result fields. See the [Docker plugin](/cli/plugins/docker.md#output-and-failures) for build and run behavior.
+
+### Calling Another Plugin Operation
+
+An external operation plugin can call an operation of another installed plugin through AWF's host. Add the `delegation` capability and list each permitted target operation in the **calling plugin's** `plugin.yaml`:
+
+```yaml
+name: caller
+version: 1.0.0
+awf_version: ">=0.1.0"
+capabilities:
+  - operations
+  - delegation
+delegation:
+  allow:
+    - target.echo
+```
+
+The allow list is empty by default. Entries are exact qualified operation names: `target.echo` authorizes that operation only, with no wildcard or plugin-wide grant. A nonempty `delegation.allow` without the capability fails manifest validation. Malformed rules and wrong YAML field types also fail parsing; errors identify the field without echoing its contents. The target must be installed, enabled, and advertise the requested operation.
+
+Implement `sdk.BrokerAwarePlugin` to receive the host client. AWF supplies it before `Init`. Call `DelegateOperation` from `HandleOperation` using that handler's `ctx`; the host uses its execution scope to verify the caller and to propagate cancellation and deadlines:
+
+```go
+type CallerPlugin struct {
+    sdk.BasePlugin
+    host *sdk.HostClient
+}
+
+func (p *CallerPlugin) SetHostClient(client *sdk.HostClient) {
+    p.host = client
+}
+
+func (p *CallerPlugin) Operations() []string { return []string{"send"} }
+
+func (p *CallerPlugin) HandleOperation(ctx context.Context, name string, inputs map[string]any) (*sdk.OperationResult, error) {
+    if name != "send" {
+        return sdk.NewErrorResult("unknown operation"), nil
+    }
+    if p.host == nil {
+        return nil, errors.New("host client unavailable")
+    }
+    return p.host.DelegateOperation(ctx, "target.echo", inputs)
+}
+```
+
+This example uses `context`, `errors`, and `github.com/awf-project/cli/pkg/plugin/sdk` imports. `DelegateOperation` passes JSON-compatible inputs and returns an `*sdk.OperationResult` with the target's success flag, output, data, and operation error. A target's ordinary unsuccessful result is returned as a result; host routing failures return `*sdk.DelegationError` with a stable `Code`. See [delegation error codes](/cli/reference/error-codes.md#plugin-operation-delegation) for causes and remedies. AWF rejects calls outside an active operation scope and chains that revisit any plugin, including the original caller.
+
+Existing manifests and plugins that do not delegate continue to use their current operation API without a `delegation` section. Plugins that already use `BrokerAwarePlugin` for events continue to receive the same `HostClient`; it also exposes operation delegation.
 
 ### Validator Plugin
 
@@ -779,7 +825,7 @@ capabilities:
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--skip-plugins` | false | Skip all plugin validators |
+| `--skip-plugins` | false | Skip plugin validators and declared AWF and agent plugin requirements |
 | `--validator-timeout` | 5s | Per-plugin timeout (e.g., `10s`, `2m`) |
 
 Validator crashes are treated as timeouts — AWF logs a warning and continues with remaining validators. Results are deduplicated by `(message + step + field)`.

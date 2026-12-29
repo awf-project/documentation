@@ -74,6 +74,22 @@ inputs:
   debug: false
 ```
 
+### Project reference for telemetry
+
+Set the optional top-level `project_reference` to label executions in audit records, plugin event metadata, and OpenTelemetry spans:
+
+```yaml
+project_reference: "team/payments"
+inputs:
+  env: "staging"
+```
+
+The reference is an opaque string. AWF preserves its exact value, including spaces, Unicode, and path-like text; it does not interpret it as a path, permission, workflow input, or environment variable. Use a non-secret identifier because it is exported in telemetry. An absent or empty value adds no `project_reference` field to those outputs. The key is recognized by the project configuration loader, so it does not produce an unknown-key warning.
+
+A new run captures the configured value in its saved execution state. Resuming that run keeps its original reference even if `.awf/config.yaml` now has a different value. A run saved before this field existed remains unlabelled on resume. This also applies to nested workflows, interactive runs, and executions started through the HTTP server, ACP server, or TUI. A dry run does not create an attributed execution. See [audit trail](/cli/user-guide/audit-trail.md#project-attribution), [plugin events](/cli/user-guide/plugin-events.md#workflow-attempt-correlation), and [tracing](/cli/user-guide/tracing.md#span-structure).
+
+Malformed project YAML still fails `awf run` and `awf resume` with a configuration error. The long-running HTTP and ACP servers use an empty reference if project configuration cannot be loaded and continue serving.
+
 ### Supported Value Types
 
 | Type | Example | Description |
@@ -475,6 +491,8 @@ plugins:
 
 Environment variables in config values are expanded at runtime.
 
+The optional [Notifier plugin](/cli/plugins/notifier.md#configure-defaults-and-migrate) reads `backend` and `default_channel` from its plugin state configuration. A top-level `notifier:` section in `.awf/config.yaml` no longer sets those defaults. The built-in `notify.send` settings above remain separate.
+
 See [Plugins](/cli/user-guide/plugins.md) for full plugin documentation.
 
 ---
@@ -538,16 +556,23 @@ telemetry:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `exporter` | string | *(empty)* | OTLP gRPC endpoint. Empty or omitted disables tracing (zero overhead). |
-| `service_name` | string | `awf` | Service name for resource attributes in your observability backend. |
+| `exporter` | string | Environment endpoint, or *(empty)* | OTLP gRPC endpoint. `https://` selects TLS; `http://` or a bare `host:port` selects plaintext. A trailing root `/` is accepted. Empty or omitted falls back to `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, then `OTEL_EXPORTER_OTLP_ENDPOINT`. Tracing is disabled when all endpoints are empty. |
+| `service_name` | string | `OTEL_SERVICE_NAME`, or `awf` | Service name for resource attributes in your observability backend. |
+| `profile` | string | Existing export (`""`) | Set to `minimal` to restrict OTLP span export for `awf run` and `awf resume`. Other non-empty values are invalid. The profile does not select an endpoint. |
 
 ### Priority Order
 
-CLI flags override project configuration:
+For `awf run`, explicit CLI flags take precedence over non-empty project values. Empty values fall back to the environment:
 
 ```
-telemetry config < --otel-exporter / --otel-service-name flags
+--otel-* flags > telemetry config > OTEL_* environment > default
 ```
+
+Endpoint and service name are resolved separately. The endpoint has no final default; the service name defaults to `awf`. An explicitly empty `--otel-exporter` skips the project exporter but still allows an endpoint from the environment. To disable a project exporter for one run, clear both endpoint environment variables and pass `--otel-exporter=""`.
+
+When `telemetry.exporter` supplies the endpoint, its scheme controls the connection even if an endpoint environment variable specifies another scheme. See [endpoint transport and migration](/cli/user-guide/tracing.md#priority-order) for examples.
+
+For `awf run` and `awf resume`, an explicitly set `--otel-profile` overrides `telemetry.profile`; `--otel-profile=""` restores the existing export for that invocation. There is no environment fallback for the profile. A resume reads the current project profile unless its flag overrides it; the selection is not persisted in execution state. An unsupported profile stops execution with `USER.INPUT.INVALID_FORMAT` (exit code 1). See [minimal profile export](/cli/user-guide/tracing.md#minimal-profile-export) for the exported fields and privacy limits.
 
 ### Examples
 
@@ -566,7 +591,7 @@ telemetry:
 ```
 
 ```yaml
-# Tracing disabled (default when telemetry section is omitted)
+# Tracing disabled when neither endpoint environment variable is set
 telemetry:
   exporter: ""
 ```
@@ -592,6 +617,16 @@ AWF respects the following environment variables to control behavior and overrid
 | `AWF_AUDIT_LOG` | `$XDG_DATA_HOME/awf/audit.jsonl` | Path to audit trail file. Set to `off` to disable audit recording. |
 
 See [Audit Trail](/cli/user-guide/audit-trail.md) for complete audit trail configuration and usage guide.
+
+### OpenTelemetry
+
+| Variable | Fallback order | Description |
+|----------|----------------|-------------|
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | First endpoint fallback | OTLP gRPC traces endpoint when no non-empty flag or project exporter is set |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Second endpoint fallback | Generic OTLP gRPC endpoint |
+| `OTEL_SERVICE_NAME` | Before `awf` | Service name when no explicit flag or project name is set |
+
+Setting an endpoint variable alone now enables tracing for `awf run` without a project telemetry section. See [Distributed Tracing](/cli/user-guide/tracing.md) for precedence and examples.
 
 ### XDG Directories
 

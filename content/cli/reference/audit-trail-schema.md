@@ -18,6 +18,7 @@ All entries follow a common envelope with event-specific fields added:
   "workflow_id": "stable-workflow-uuid",
   "attempt_id": "attempt-uuid",
   "parent_attempt_id": "previous-attempt-uuid (resumes only)",
+  "project_reference": "team/payments (configured executions only)",
   "timestamp": "2026-02-20T23:15:42.123+01:00",
   "user": "operating-system-username",
   "workflow_name": "workflow-name",
@@ -39,10 +40,15 @@ All entries follow a common envelope with event-specific fields added:
 | `workflow_id` | string | yes for new entries | `"550e8400-e29b-41d4-a716-446655440000"` | Stable across the first run and its resumes |
 | `attempt_id` | string | yes for new entries | `"2f58e477-4c38-4a2c-bc80-f65c989cb8f0"` | Unique per attempt; shared by its start and completion entries |
 | `parent_attempt_id` | string | resumed attempts only | `"550e8400-e29b-41d4-a716-446655440000"` | ID of the immediately preceding attempt; omitted for an initial run |
+| `project_reference` | string | configured executions only | `"team/payments"` | Opaque value from project configuration, shared by both entries and retained across resumes; omitted when empty |
 | `timestamp` | string | yes | `"2026-02-20T23:15:42.123+01:00"` | ISO 8601 format with millisecond precision and timezone offset |
 | `user` | string | yes | `"deploy-bot"` | OS username of effective user (resolves via `user.Current().Username`, fallback to `USER` env var, then `"unknown"`) |
 | `workflow_name` | string | yes | `"deploy-app"` | Workflow name from YAML definition |
 | `schema_version` | integer | yes | `1` | Schema version for forward compatibility; currently always `1` |
+
+For a resumed attempt, `workflow_id` stays the same, `attempt_id` and `execution_id` both become the new attempt's ID, and `parent_attempt_id` names the immediately preceding attempt. Older audit lines can lack the new fields; readers should continue accepting them.
+
+`project_reference` is not an authorization identity. Its value is emitted exactly as configured, including whitespace and punctuation. Older records and legacy executions without a saved reference omit it. The optional field does not change `schema_version` (still `1`).
 
 ### `workflow.started` Event
 
@@ -61,6 +67,8 @@ Emitted when a workflow execution begins, capturing **intent** (before execution
 {
   "event": "workflow.started",
   "execution_id": "550e8400-e29b-41d4-a716-446655440000",
+  "workflow_id": "11111111-1111-4111-8111-111111111111",
+  "attempt_id": "550e8400-e29b-41d4-a716-446655440000",
   "timestamp": "2026-02-20T23:15:42.123+01:00",
   "user": "deploy-bot",
   "workflow_name": "deploy-app",
@@ -75,12 +83,14 @@ Emitted when a workflow execution begins, capturing **intent** (before execution
 {
   "event": "workflow.started",
   "execution_id": "550e8400-e29b-41d4-a716-446655440000",
+  "workflow_id": "11111111-1111-4111-8111-111111111111",
+  "attempt_id": "550e8400-e29b-41d4-a716-446655440000",
   "timestamp": "2026-02-20T23:15:42.123+01:00",
   "user": "deploy-bot",
   "workflow_name": "deploy-app",
   "inputs": {
     "env": "***",
-    "region": "us-east-1",
+    "region": "***",
     "api_key": "***",
     "database_password": "***"
   },
@@ -107,6 +117,8 @@ Emitted when a workflow execution ends (success, failure, or cancellation), capt
 {
   "event": "workflow.completed",
   "execution_id": "550e8400-e29b-41d4-a716-446655440000",
+  "workflow_id": "11111111-1111-4111-8111-111111111111",
+  "attempt_id": "550e8400-e29b-41d4-a716-446655440000",
   "timestamp": "2026-02-20T23:16:12.456+01:00",
   "user": "deploy-bot",
   "workflow_name": "deploy-app",
@@ -123,6 +135,8 @@ Emitted when a workflow execution ends (success, failure, or cancellation), capt
 {
   "event": "workflow.completed",
   "execution_id": "550e8400-e29b-41d4-a716-446655440000",
+  "workflow_id": "11111111-1111-4111-8111-111111111111",
+  "attempt_id": "550e8400-e29b-41d4-a716-446655440000",
   "timestamp": "2026-02-20T23:16:12.456+01:00",
   "user": "deploy-bot",
   "workflow_name": "deploy-app",
@@ -140,6 +154,8 @@ Emitted when a workflow execution ends (success, failure, or cancellation), capt
 {
   "event": "workflow.completed",
   "execution_id": "550e8400-e29b-41d4-a716-446655440000",
+  "workflow_id": "11111111-1111-4111-8111-111111111111",
+  "attempt_id": "550e8400-e29b-41d4-a716-446655440000",
   "timestamp": "2026-02-20T23:16:12.456+01:00",
   "user": "deploy-bot",
   "workflow_name": "deploy-app",
@@ -163,6 +179,9 @@ New `workflow.completed` entries use a consistent status/code pair:
 The execution history record and audit event receive the same normalized exit
 code when both writes succeed. This applies to new records only; existing
 `failure/0` entries are not migrated.
+
+Each resumed attempt starts with a cleared exit code. Its completion code reflects
+that attempt's outcome, while the preceding attempt retains its recorded code.
 
 ### Lifecycle Invariant
 
@@ -221,6 +240,8 @@ All input values are masked as `"***"` in the application layer, regardless of k
   2. `inputs_truncated: true` flag is added to the entry
   3. For completion events, an oversized error is shortened with an explicit `… [truncated]` suffix, preserving terminal identity, status, and exit code
   4. If the remaining identity fields still exceed the limit, the writer returns an error without writing a partial entry
+
+The writer preserves `project_reference` while truncating inputs or errors. A reference that makes the remaining record exceed 4 KiB causes that audit write to fail; the reference itself is not shortened.
 
 **Truncation Example:**
 

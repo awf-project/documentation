@@ -50,7 +50,7 @@ The vocabulary is **closed**. The complete set of valid `type` values is exactly
 | `step.started` | `*StepPayload` | A step begins. Covers `agent`, `command`, `operation`, `terminal`, `parallel`, `for_each`, `while`, and generic custom step types. |
 | `step.completed` | `*StepPayload` | A step ends (success or failure). |
 | `step.call_workflow.started` | `*StepPayload` | Parent emits a sub-workflow invocation; the envelope carries `child_run_id`. |
-| `step.call_workflow.completed` | `*StepPayload` | Parent observes sub-workflow completion. |
+| `step.call_workflow.completed` | `*StepPayload` | Parent observes sub-workflow completion or failure after the child starts. The failure error is in the payload. |
 | `message.user` | `*MessagePayload` | Agent seam — resolved user prompt + composed `system_prompt`. |
 | `message.assistant` | `*MessagePayload` | Agent reply, normalized into `ContentBlock`s. |
 | `tool.call` | `*ToolPayload` | Tool invocation begins. Captured at the `tools.Router.CallTool` seam (`fidelity:"router"`) or from agent NDJSON (`fidelity:"agent_emitted"`). |
@@ -73,7 +73,7 @@ Carried by `step.*` and `run.*` events.
 | `status` | string | no | Step outcome on `step.completed` (for example, `completed` or `failed`). |
 | `error` | string | no | Failure description on `*.completed` events; omitted on success via `omitempty`. |
 | `result` | any | no | Step result for `*.completed` events. Shape depends on the step kind (e.g., agent output, command stdout, custom step return value). Omitted via `omitempty` when nil. |
-| `cost_usd` | number | no | Sum of provider-reported USD costs for calls made during this agent step. Present on `step.completed` for successful or failed steps when a cost was reported, including an explicit `0`. Omitted when no usable cost was reported. Resumed history is excluded. |
+| `cost_usd` | number | no | Sum of usable provider-reported USD costs for calls made during this agent step. Present on `step.completed` when a cost was retained, including an explicit `0`. Claude discards cost reported by a failed CLI command. Omitted when no usable cost was retained. Resumed history is excluded. |
 
 ```json
 {
@@ -230,10 +230,17 @@ A `null` or missing payload yields `payload: nil` — valid for `run.*` lifecycl
 
 ## Sub-Workflow Linkage
 
-A `call_workflow` step produces a **new file** for the child run. Linkage is bidirectional:
+A `call_workflow` step that starts a child produces a **new file** for the child run. Linkage is bidirectional:
 
 - **Parent file** — `step.call_workflow.started` envelope sets `child_run_id` to the new run's UUID.
 - **Child file** — every envelope sets `parent_run_id` to the invoking run's UUID.
+- **Parent file** — `step.call_workflow.completed` repeats the `child_run_id` when the child ends. A child failure while the parent remains active also produces `step.completed` for the call with `status: "failed"` and an `error`.
+
+If child prerequisite validation fails before the child starts, AWF creates no child file and emits neither `step.call_workflow.started` nor `step.call_workflow.completed`. The parent still emits a failed `step.completed` for the call. Circular calls and nesting-limit failures also emit a failed `step.completed` in the invoking run, while propagating the structural error to ancestors.
+
+Parent cancellation during child execution marks the call state failed without emitting this `step.completed` event.
+
+This adds a `step.completed` record to failed calls using the existing event schema. Readers that count failed calls should count the call's `step.completed` once, rather than counting both it and `step.call_workflow.completed` as separate failures.
 
 Each file's `seq` series is independent and starts at `1`. Reconstruction walks `child_run_id` links from the parent to locate every child file and assembles a connected tree.
 

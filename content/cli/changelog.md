@@ -11,6 +11,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- [Workflow schemas and migrations](/cli/user-guide/workflow-schemas.md) support catalog discovery, migration previews and revision checks before writing.
+- [Agent steps](/cli/user-guide/agent-steps.md) support Pi, a working directory, Codex sandbox modes and OpenCode permission rules. [Conversation steps](/cli/user-guide/conversation-steps.md) can start from an existing session ID.
+- [Plugin authors](/cli/user-guide/plugins.md) can scaffold a canonical port. The [plugin reference](/cli/plugins/_index.md) covers Docker, standalone Notifier, Tracker and their adapters.
+- [Tracing](/cli/user-guide/tracing.md) supports a minimal export profile, project references, command retry correlation and provider usage details.
+
+### Changed
+
+- [Workflow prerequisites](/cli/user-guide/commands.md#awf-validate) apply during directory validation and targeted runs. A parent workflow can handle missing child requirements with `on_failure`.
+- [HTTP conversations](/cli/user-guide/api.md#respond-to-an-interactive-execution) accept replies scoped to an execution.
+
+## [0.13.1] - 2026-12-09
+
+- HTTP runs retain the pack context when calling child workflows. See [the API guide](/cli/user-guide/api.md).
+
+## [0.13.0] - 2026-12-04
+
+- Plugins can [delegate operations](/cli/user-guide/plugins.md#calling-another-plugin-operation) to explicitly authorized targets.
+
 ## [0.12.1] - 2026-11-23
 
 ## [0.12.0] - 2026-11-23

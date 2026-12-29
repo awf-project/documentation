@@ -10,10 +10,10 @@ AWF follows Go testing conventions with table-driven tests and clear separation 
 ## Running Tests
 
 ```bash
-# All tests (unit tests only, excludes integration and external)
+# Default untagged tests (excludes integration and external tagged tests)
 make test
 
-# Unit tests only (internal/ and pkg/)
+# Tests in internal/ and pkg/ only
 make test-unit
 
 # Integration tests (requires full system setup, tagged with //go:build integration)
@@ -653,7 +653,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.21'
-      - run: make test              # Unit tests only
+      - run: make test              # Default untagged tests
       - run: make test-integration  # Integration tests
       - run: make test-race         # Race detection
 ```

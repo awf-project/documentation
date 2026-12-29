@@ -52,6 +52,7 @@ Access output, exit code, and token usage from previous steps:
 {{.states.step_name.TokensInput}}       # Input tokens (prompt + context)
 {{.states.step_name.TokensOutput}}      # Output tokens (assistant response)
 {{.states.step_name.TokensEstimated}}   # true if token counts are estimates, false if from provider
+{{.states.step_name.SessionID}}         # Provider session ID for an agent step with conversation state
 {{.states.step_name.Response.field}}    # Parsed field from operation/agent structured output (heuristic)
 {{.states.step_name.JSON.field}}        # Parsed field from output_format: json (explicit)
 ```
@@ -140,9 +141,11 @@ log_details:
 
 In conversation mode (`continue_from`), `TokensInput` includes all prior turns. In single-turn mode, `TokensInput` is `0` and `TokensOutput` equals `TokensUsed`.
 
+These legacy fields remain available for workflow expressions. Detailed, presence-aware usage (including cached input tokens) is exported on [agent call spans](/cli/user-guide/tracing.md#agent-call-spans-agentcall); `{{.states.step_name.Usage}}` is not a supported interpolation property. A legacy zero can mean that the provider omitted a count, so inspect the span attributes when that distinction matters.
+
 #### TokensEstimated
 
-Boolean indicating whether token counts are exact (from the provider's JSON output) or estimated (`len/4` approximation). Use to decide whether to trust the values for billing or budgeting:
+Boolean indicating whether token counts are exact (from the provider's JSON output) or estimated (`len/4` approximation). Failed CLI commands are not assigned estimated usage, so `false` can also accompany zero tokens after a failure. Use the count and step status together for billing or budgeting:
 
 ```yaml
 transitions:
@@ -161,6 +164,31 @@ transitions:
 | Any provider (fallback) | `true` | `len(output) / 4` estimation |
 
 **Note**: `TokensUsed` replaced deprecated `states.step_name.Tokens` field. If migrating from earlier versions, update workflow YAML expressions from `{{.states.step_name.Tokens}}` to `{{.states.step_name.TokensUsed}}`.
+
+#### SessionID
+
+`{{.states.step_name.SessionID}}` exposes the provider session ID recorded for an earlier agent step. The agent step must use `conversation: {}` or `mode: conversation` to create conversation state. The value is an empty string when the step has no conversation state or the provider did not return an ID. For example, a later command can print the ID:
+
+```yaml
+name: capture-session
+version: "1.0.0"
+states:
+  initial: ask
+  ask:
+    type: agent
+    provider: claude
+    prompt: "Summarize this change."
+    conversation: {}
+    on_success: record_session
+  record_session:
+    type: command
+    command: 'echo "Session: {{.states.ask.SessionID}}"'
+    on_success: done
+  done:
+    type: terminal
+```
+
+`awf validate` accepts this field in templates. Earlier versions rejected `SessionID` as an unknown state property. Transition expressions do not expose `SessionID`. To resume a tracked session in another step of the same run, use [`conversation.continue_from`](/cli/user-guide/conversation-steps.md#cross-step-session-tracking). To start from an ID supplied to a later run, use [`conversation.session`](/cli/user-guide/conversation-steps.md#start-from-an-existing-session-id).
 
 #### Response (Structured Outputs)
 

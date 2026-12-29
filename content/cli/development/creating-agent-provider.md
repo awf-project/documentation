@@ -66,6 +66,8 @@ type AgentResult struct {
     Response        map[string]any // parsed JSON response (optional)
     Tokens          int
     TokensEstimated bool
+    CostUSD         *float64       // nil when the provider reports no cost
+    Model           string         // empty when the provider reports no model
     Error           error
     StartedAt       time.Time
     CompletedAt     time.Time
@@ -87,6 +89,8 @@ type ConversationResult struct {
     TokensOutput    int
     TokensTotal     int
     TokensEstimated bool
+    CostUSD         *float64       // nil when the provider reports no cost
+    Model           string         // model reported for the last turn; empty if unreported
     Error           error
     StartedAt       time.Time
     CompletedAt     time.Time
@@ -135,6 +139,8 @@ type cliProviderHooks struct {
     validateOptions       func(options map[string]any) error // optional
     parseDisplayEvents    DisplayEventParser                 // optional
     extractTokenUsage     func(rawOutput string) *tokenUsage // optional
+    extractModel          func(rawOutput string) string      // optional
+    discardFailureUsage   bool                               // optional
     mcpInjector           func(ctx context.Context, args []string, cfg *workflow.MCPProxyConfig,
                               mcpConfigPath string, options map[string]any) (
                               newArgs []string, newOptions map[string]any,
@@ -150,7 +156,9 @@ type cliProviderHooks struct {
 | `extractTextContent` | no | Extract human-readable text from structured output (e.g., JSON wrapper). Falls back to raw output if nil. |
 | `validateOptions` | no | Validate provider-specific options before execution. Return error to reject. |
 | `parseDisplayEvents` | no | Parse a single NDJSON line into `[]DisplayEvent` for real-time terminal display. |
-| `extractTokenUsage` | no | Parse exact input/output/total token counts from a structured CLI event (e.g. Gemini `result.stats`, Claude `usage`). When set, the base layer uses these counts instead of estimating via the tokenizer and clears `TokensEstimated`. |
+| `extractTokenUsage` | no | Parse exact input/output/total token counts and optional cost from structured CLI output. On success, usable counts replace the tokenizer estimate and clear `TokensEstimated`. |
+| `extractModel` | no | Read the model reported by the CLI from raw output, independently of token usage. Return an empty string when no valid model is reported. |
+| `discardFailureUsage` | no | When `true`, skip usage and cost extraction if the CLI command fails. Model extraction and partial output still run. The default is `false`, so other providers can retain usage reported before failure. Failed commands are never assigned estimated usage. |
 | `mcpInjector` | no | Provider-specific MCP proxy injection: appends MCP flags to args, optionally mutates options (e.g. prefixes `system_prompt` in coexistence mode), and returns a cleanup that runs after the CLI exits. See [MCP Proxy Integration](#mcp-proxy-integration). |
 
 ### What baseCLIProvider Does For You
@@ -402,14 +410,14 @@ func (p *MyProviderProvider) parseMyProviderDisplayEvents(line []byte) []Display
 
 #### extractTokenUsage
 
-Parse exact token counts from a structured CLI event so the base layer can skip its estimator.
+Parse exact token counts from structured CLI output so the base layer can skip its estimator.
 
 ```go
 type tokenUsage struct {
     InputTokens  int
     OutputTokens int
     TotalTokens  int
-    CostUSD      float64
+    CostUSD      *float64 // nil when unreported
 }
 
 func (p *MyProviderProvider) extractMyProviderTokenUsage(rawOutput string) *tokenUsage {
@@ -432,6 +440,8 @@ func (p *MyProviderProvider) extractMyProviderTokenUsage(rawOutput string) *toke
 **Available helper:** `intFromMap(m, key)` — extracts an `int` from `map[string]any` regardless of whether the source value is `int`, `int64`, `float64`, or a numeric string.
 
 **When to set this hook.** Only when the CLI emits exact token counts in its structured output. If the hook is omitted (or returns `nil`), the base layer falls back to estimating via `Tokenizer.CountTokens` and sets `result.TokensEstimated = true`. Returning a non-nil `*tokenUsage` overrides the estimate and clears `TokensEstimated`.
+
+Use `extractModel` when the CLI reports the model it actually ran. Do not infer it from the requested `options.model`. The base layer calls this hook even when usage is absent or the command fails, then places the returned value in `AgentResult.Model` or `ConversationResult.Model`. `ExecutionService` copies it to `StepState.Model`; an empty value is omitted from persisted JSON. Claude reads it from a valid `system/init` event and sets `discardFailureUsage` because its usage and cost on failed calls are unreliable.
 
 Reference implementations: `extractClaudeTokenUsage`, `extractGeminiTokenUsage`, `extractCodexTokenUsage`, `extractOpenCodeTokenUsage`.
 

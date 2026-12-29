@@ -20,6 +20,15 @@ style = "github-dark"
 startLevel = 2
 endLevel = 3
 
-# Pin imported docs/ sources when a product retires its documentation tree.
-[params.archivedDocsRefs]
-zpm = "f5187f5cf5a10c79f943068d82cc2f4d6a38e3da"
+# Only retired paths use the import revision. New CLI plugin guides live under docs/ too.
+[params.archivedSources.cli]
+ref = "466c127664c4e564805ba68e3032e5c57d8c9a93"
+prefixes = [
+  "docs/ADR/", "docs/development/", "docs/getting-started/",
+  "docs/reference/", "docs/user-guide/", "site/content/blog/",
+]
+files = ["docs/README.md", "docs/plugins/notifier.md"]
+
+[params.archivedSources.zpm]
+ref = "f5187f5cf5a10c79f943068d82cc2f4d6a38e3da"
+prefixes = ["docs/"]

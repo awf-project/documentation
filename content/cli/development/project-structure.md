@@ -14,7 +14,7 @@ awf/
 ├── .github/
 │   └── workflows/
 │       ├── ci.yaml              # Build, lint, test pipeline
-│       ├── hugo.yml             # Documentation site build & deploy
+│       ├── release.yaml         # Release automation
 │       └── quality.yml          # Architecture lint enforcement
 │
 ├── cmd/
@@ -56,10 +56,8 @@ awf/
 │   │   ├── errors/              # Error formatting adapters
 │   │   ├── executor/            # Shell command executor
 │   │   ├── expression/          # Expression evaluator adapter
-│   │   ├── github/              # Built-in GitHub operation provider
 │   │   ├── logger/              # Zap logger adapter
-│   │   ├── notify/              # Built-in notification operation provider
-│   │   ├── plugin/              # RPC plugin manager, composite provider
+│   │   ├── pluginmgr/           # RPC plugin manager, composite provider
 │   │   ├── repository/          # YAML workflow loaders
 │   │   ├── skills/              # Filesystem skill repository (F096)
 │   │   ├── store/               # SQLite history, JSON state store
@@ -70,6 +68,10 @@ awf/
 │       └── cli/                 # CLI commands (with doc.go)
 │           ├── root.go          # Root command
 │           ├── run.go           # run command
+│           ├── execution_wiring.go  # Shared run, serve and resume setup
+│           ├── schema.go        # Schema discovery
+│           ├── catalog.go       # Step catalog
+│           ├── migrate.go       # Migration preview and write
 │           ├── validate.go      # validate command
 │           ├── list.go          # list command
 │           ├── status.go        # status command
@@ -81,6 +83,19 @@ awf/
 │               ├── colors.go    # Color output
 │               ├── output.go    # Output formatting
 │               └── formatter.go # Field formatting
+│
+├── plugins/                     # Official operation provider source
+│   ├── github/                  # Built-in GitHub operations
+│   ├── http/                    # Built-in HTTP operation
+│   ├── notify/                  # Built-in desktop and webhook notifications
+│   ├── notifier/                # Separately installed RPC router and manifest
+│   │   └── contract/            # Standard-library-only operation contract
+│   ├── notifier-slack/          # Separately installed Slack RPC adapter
+│   ├── notifier-discord/        # Separately installed Discord RPC adapter
+│   ├── docker/                  # Docker operations and step types
+│   ├── tracker/                 # Issue tracker router
+│   ├── tracker-jira/            # Jira adapter
+│   └── tracker-linear/          # Linear adapter
 │
 ├── pkg/                         # Public packages
 │   ├── expression/              # Expression evaluation utilities
@@ -111,20 +126,10 @@ awf/
 │   └── fixtures/                # Test fixtures
 │       └── workflows/           # Test workflow files
 │
-├── docs/                        # Documentation
-│   ├── getting-started/         # Installation, quickstart
-│   ├── user-guide/              # Commands, syntax, examples
-│   ├── reference/               # Exit codes, interpolation
-│   ├── development/             # Architecture, testing
-│   └── plans/                   # Feature planning
-│       ├── features/            # Feature specifications
-│       └── implementation/      # Implementation plans
-│
-├── site/                        # Hugo documentation site (Doks theme)
-│   ├── config/                  # Hugo configuration (split files)
-│   ├── content/                 # Site content (landing page, blog)
-│   ├── layouts/                 # Custom layout overrides
-│   └── package.json             # Node.js dependencies (build-time only)
+├── docs/                        # Plugin and editor integration contracts
+│   ├── plugin-authoring.md
+│   ├── step-catalog.md
+│   └── plugins/                 # Jira and Linear adapter guides
 │
 ├── .awf/                        # AWF configuration (example)
 │   ├── workflows/               # Workflow definitions
@@ -149,6 +154,8 @@ awf/
 ├── CODE_OF_CONDUCT.md           # Code of conduct
 └── LICENSE                      # MIT License
 ```
+
+The CLI repository no longer builds a standalone Hugo site. Edit the guides and architecture decisions in the shared portal under `content/cli/`. See [Previewing the CLI documentation locally](/cli/_index.md#previewing-the-cli-documentation-locally).
 
 ## Key Files
 
@@ -210,6 +217,18 @@ See [Package Documentation Guide](/cli/reference/package-documentation.md) for d
 
 **`internal/infrastructure/executor/shell.go`** - Shell command execution
 
+### Official Plugin Source
+
+**`plugins/github/`, `plugins/http/`, `plugins/notify/`** - Built into the AWF CLI and registered as in-process operation providers.
+
+**`plugins/notifier/`** - Source and manifest for the separately installed Notifier plugin. Build it from the same source revision as the CLI; see [Notifier installation](/cli/plugins/notifier.md#install-and-authorize). The `contract/` subpackage uses only the Go standard library.
+
+**`plugins/notifier-slack/`, `plugins/notifier-discord/`** - Separately installed provider adapters. Their `cmd/` packages contain the plugin entry points; each adapter handles provider-specific operations and HTTP calls. See the [Slack](/cli/plugins/notifier-slack.md) and [Discord](/cli/plugins/notifier-discord.md) guides.
+
+**`plugins/docker/`** provides [Docker operations and custom step types](/cli/plugins/docker.md).
+
+**`plugins/tracker/`** routes [issue operations](/cli/plugins/tracker.md) to separately installed adapters in [`plugins/tracker-jira/`](/cli/plugins/tracker-jira.md) and [`plugins/tracker-linear/`](/cli/plugins/tracker-linear.md).
+
 ### Public Packages
 
 **`pkg/registry/`** - Shared transport layer for GitHub Releases (versioning, downloads, checksum verification). Used by the plugin system and workflow pack system.
@@ -239,6 +258,9 @@ import "github.com/awf-project/cli/internal/application"
 // Infrastructure (imports domain ports)
 import "github.com/awf-project/cli/internal/infrastructure/repository"
 
+// Official in-process operation providers
+import "github.com/awf-project/cli/plugins/http"
+
 // CLI (imports application and infrastructure)
 import "github.com/awf-project/cli/internal/interfaces/cli"
 
@@ -255,7 +277,7 @@ import "github.com/awf-project/cli/pkg/interpolation"
 | State | `$XDG_DATA_HOME/awf/states/` or `~/.local/share/awf/states/` | Workflow state files |
 | History | `$XDG_DATA_HOME/awf/history.db` or `~/.local/share/awf/history.db` | SQLite history database |
 
-**Note:** Logs are written to stdout/stderr only. Use `--storage-path` flag to override default state location.
+**Note:** Logs are written to stdout/stderr only. Use the root `--storage` flag to override the default state location.
 
 ## See Also
 

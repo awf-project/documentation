@@ -1,8 +1,15 @@
 {{- with .Params.source -}}
   {{- $ref := "main" -}}
-  {{- if hasPrefix . "docs/" -}}
-    {{- with index $.Site.Params.archivedDocsRefs $.Section -}}
-      {{- $ref = . -}}
+  {{- $source := . -}}
+  {{- with index $.Site.Params.archivedSources $.Section -}}
+    {{- $archive := . -}}
+    {{- if in (.files | default slice) $source -}}
+      {{- $ref = .ref -}}
+    {{- end -}}
+    {{- range .prefixes -}}
+      {{- if hasPrefix $source . -}}
+        {{- $ref = $archive.ref -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
   <p class="source"><a class="original-document" href="https://github.com/awf-project/{{ $.Section }}/blob/{{ $ref }}/{{ . }}">View original on GitHub</a></p>

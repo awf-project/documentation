@@ -14,7 +14,7 @@ When you run a workflow, AWF automatically appends two entries to the audit trai
 1. **`workflow.started`** — written immediately when execution begins (captures intent)
 2. **`workflow.completed`** — written when execution ends, whether successful, failed, or cancelled (captures outcome)
 
-Both entries share the same `execution_id`, enabling correlation.
+Both entries share the same `execution_id` and `attempt_id`.
 
 ```bash
 awf run deploy-app --input env=staging
@@ -22,13 +22,13 @@ awf run deploy-app --input env=staging
 
 ```
 # audit.jsonl (two lines appended)
-{"event":"workflow.started","execution_id":"550e8400-...","timestamp":"2026-02-20T23:15:42.123+01:00","user":"deploy-bot","workflow_name":"deploy-app","inputs":{"env":"staging"},"schema_version":1}
-{"event":"workflow.completed","execution_id":"550e8400-...","timestamp":"2026-02-20T23:16:12.456+01:00","user":"deploy-bot","workflow_name":"deploy-app","status":"success","exit_code":0,"duration_ms":30333,"schema_version":1}
+{"event":"workflow.started","execution_id":"550e8400-...","workflow_id":"11111111-...","attempt_id":"550e8400-...","timestamp":"2026-02-20T23:15:42.123+01:00","user":"deploy-bot","workflow_name":"deploy-app","inputs":{"env":"***"},"schema_version":1}
+{"event":"workflow.completed","execution_id":"550e8400-...","workflow_id":"11111111-...","attempt_id":"550e8400-...","timestamp":"2026-02-20T23:16:12.456+01:00","user":"deploy-bot","workflow_name":"deploy-app","status":"success","exit_code":0,"duration_ms":30333,"schema_version":1}
 ```
 
 ## Correlate runs and resumes
 
-Each `awf run` creates a workflow ID and an attempt ID. A successful `awf resume` keeps the same `workflow_id`, creates a new `attempt_id`, and sets `parent_attempt_id` to the immediately preceding attempt. The first attempt has no `parent_attempt_id` in audit JSON. Both audit entries for one attempt carry the same values; `execution_id` remains available for existing consumers.
+Each `awf run` creates a workflow ID and an attempt ID. Each resumed attempt keeps the same `workflow_id`, creates a new `attempt_id`, and sets `parent_attempt_id` to the immediately preceding attempt, regardless of its outcome. The first attempt has no `parent_attempt_id` in audit JSON. Both audit entries for one attempt carry the same values; `execution_id` remains the attempt ID for existing consumers.
 
 Use `workflow_id` to group all attempts of one workflow and `attempt_id` to distinguish or deduplicate attempts. Following `parent_attempt_id` reconstructs the resume chain. These IDs also appear in plugin event metadata and OTLP span attributes, so records from the three channels can be joined on `(workflow_id, attempt_id)`. Plugin metadata carries an empty `parent_attempt_id` for a first attempt; audit JSON and OTLP spans omit it.
 
@@ -37,6 +37,16 @@ jq 'select(.workflow_id == "WORKFLOW_ID") | {event, workflow_id, attempt_id, par
 ```
 
 Older audit records are not backfilled and may lack these fields. An unavailable OTLP receiver does not remove IDs from locally written audit and event records. See the [audit field reference](/cli/reference/audit-trail-schema.md) and [tracing guide](/cli/user-guide/tracing.md).
+
+### Project attribution
+
+Set `project_reference: "team/payments"` in `.awf/config.yaml` to add that exact value to both audit entries for each new execution. A resumed attempt retains the reference saved with the original run even if the current config changes. Executions without a configured reference, including legacy saved runs, omit the field. You can filter a shared audit journal by project:
+
+```bash
+jq 'select(.project_reference == "team/payments") | {event, workflow_id, attempt_id, status}' "$HOME/.local/share/awf/audit.jsonl"
+```
+
+The reference is only a telemetry label. It does not grant access or change workflow behavior. See [project configuration](/cli/user-guide/configuration.md#project-reference-for-telemetry) and the [schema reference](/cli/reference/audit-trail-schema.md).
 
 ## Completion Status and Exit Codes
 
@@ -54,6 +64,13 @@ is recorded as `cancelled` in execution history and `cancellation` in the audit 
 AWF normalizes the outcome before writing it, so the execution history and audit
 trail contain the same exit code when both writes succeed. This correction applies
 to new records; it does not rewrite existing audit entries.
+
+On resume, AWF clears the previous attempt's exit code before saving the new attempt.
+A retry that succeeds after a command failure with code `7` therefore adds a
+`success/0` audit completion and a `completed/0` history record; the earlier
+failure keeps code `7`. A retry that fails with code `17` records `failure/17`
+and `failed/17` for the new attempt. The same reset applies after a cancelled
+attempt. Existing records are not changed, and no storage migration is required.
 
 AWF finalizes each started attempt once and writes a matching
 `workflow.completed` entry, including executions that fail during a step, time

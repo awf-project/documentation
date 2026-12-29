@@ -20,6 +20,8 @@ When tracing is enabled, AWF emits spans for:
 
 All spans are automatically propagated through context and exported to your configured backend without blocking workflow execution.
 
+The default profile keeps the existing span export. For `awf run` and `awf resume`, select the opt-in `minimal` profile when the collector should receive only the fields listed in [Minimal profile export](#minimal-profile-export).
+
 ## Quick Start
 
 ### 1. Start Jaeger
@@ -58,6 +60,16 @@ awf run my-workflow
 awf run my-workflow --otel-exporter=localhost:4317 --otel-service-name=my-app
 ```
 
+**Option C: Environment variables**
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+export OTEL_SERVICE_NAME=my-app
+awf run my-workflow
+```
+
+This enables tracing without a project telemetry section or CLI flags. An endpoint in `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` takes precedence over `OTEL_EXPORTER_OTLP_ENDPOINT`.
+
 ### 3. View Traces
 
 Open http://localhost:16686, select your service (`my-app`), and inspect the trace waterfall.
@@ -76,8 +88,9 @@ telemetry:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `exporter` | *(empty)* | OTLP gRPC endpoint. Empty or omitted disables tracing (zero overhead). |
-| `service_name` | `awf` | Service name for resource attributes in your observability backend. |
+| `exporter` | Environment endpoint, or *(empty)* | OTLP gRPC endpoint. An empty or omitted value falls back to the environment. Tracing is disabled only when no endpoint is resolved. |
+| `service_name` | `OTEL_SERVICE_NAME`, or `awf` | Service name for resource attributes in your observability backend. |
+| `profile` | Existing export (`""`) | `minimal` limits exported spans and fields for `awf run` and `awf resume`. |
 
 This is the recommended approach for development — the configuration is committed with the project and applies to every `awf run` without additional flags.
 
@@ -91,42 +104,83 @@ awf run <workflow> \
   --otel-service-name=my-service
 ```
 
-**`--otel-exporter`** — OTLP gRPC endpoint (default: empty, tracing disabled)
-- Omitted or empty — Uses project config value, or disables tracing if not configured
+**`--otel-exporter`** — OTLP gRPC endpoint
+- Omitted — Uses a non-empty project config value, then the environment endpoint
+- Explicitly empty — Skips the project config value, then uses the environment endpoint if set
 - `localhost:4317` — Local Jaeger or OTLP collector
 - `collector.example.com:4317` — Remote collector
 - Prefix with `https://` for TLS; `http://` or bare host defaults to insecure
 
-**`--otel-service-name`** — Service name for resource attributes (default: `awf`)
+AWF uses the transport of the selected endpoint: `https://` connects with TLS, while `http://` and a bare `host:port` connect without TLS. This applies whether the endpoint comes from the flag, `telemetry.exporter`, or an endpoint environment variable. A trailing `/` on a collector root URL is accepted (for example, `http://localhost:4317/`); AWF removes that root slash before connecting. It does not remove a slash from a URL with a path, query, or fragment.
+
+**`--otel-service-name`** — Service name for resource attributes (effective default: `awf`)
 - Used to identify your service in observability backends
+- When omitted, uses `telemetry.service_name`, then `OTEL_SERVICE_NAME`, then `awf`
 - Example: `staging-workflows`, `prod-executor`, `ml-pipeline`
+
+**`--otel-profile`** — Export profile for `awf run` and `awf resume`
+- Omitted — Uses `telemetry.profile` from `.awf/config.yaml`; absent or empty means the existing export
+- `minimal` — Applies the reviewed span and attribute allowlist at the OTLP export boundary
+- Explicitly empty (`--otel-profile=""`) — Uses the existing export for this invocation, even when the project selects `minimal`
+- Any other value — Fails before execution with `USER.INPUT.INVALID_FORMAT` (exit code 1): `invalid telemetry profile (valid: minimal)`. The rejected value is not printed.
 
 ### Priority Order
 
-Tracing configuration is resolved in this order (later sources override earlier ones):
+Endpoint and service name are resolved independently:
 
 ```
-Project Config (.awf/config.yaml) < CLI Flags (--otel-*)
+Explicit CLI flag > telemetry in .awf/config.yaml > OpenTelemetry environment > fallback
 ```
 
-To temporarily disable tracing when it is enabled in the project config, pass an empty exporter:
+For the endpoint, the environment order is `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, then `OTEL_EXPORTER_OTLP_ENDPOINT`; there is no endpoint fallback after these. For the service name, the final fallback is `awf`. The `--otel-service-name` flag displays `awf` as its default, but an omitted flag does not override the project or environment value. Explicitly empty flags skip their project values and allow the environment fallback.
+
+The selected endpoint also determines the connection transport. For example, with `--otel-exporter=https://collector.example.com:4317` and `OTEL_EXPORTER_OTLP_ENDPOINT=http://other.example.com:4317`, AWF connects to `collector.example.com` using TLS. Previously, the exporter could use an ambient endpoint variable's transport even when the flag or project selected a different endpoint. If a collector requires plaintext, set its selected endpoint to `http://host:4317` or `host:4317`; if it requires TLS, use `https://host:4317` and configure trust for its certificate. Check both endpoint environment variables when migrating a setup that relied on their transport overriding the selected endpoint.
+
+Profile selection is separate: an explicitly set `--otel-profile` overrides `telemetry.profile`, including when the flag is empty. No OpenTelemetry environment variable selects the profile. A resume resolves the profile from the current project configuration or its flag; it is not saved with the workflow attempt.
+
+To temporarily disable tracing configured in the project, clear both endpoint environment variables and pass an empty exporter:
 
 ```bash
+unset OTEL_EXPORTER_OTLP_TRACES_ENDPOINT OTEL_EXPORTER_OTLP_ENDPOINT
 awf run my-workflow --otel-exporter=""
 ```
 
 ### Environment Variables
 
-Standard OpenTelemetry environment variables are respected by the underlying SDK:
+The tracer factory reads these variables when the corresponding CLI flag and project setting do not supply a value:
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://collector.example.com:4317
 export OTEL_SERVICE_NAME=my-app
 
-awf run my-workflow --otel-exporter=collector.example.com:4317
+awf run my-workflow
 ```
 
-If `--otel-service-name` is provided, it takes precedence over `OTEL_SERVICE_NAME`.
+Previously, setting only these variables did not enable tracing; an exporter flag or project setting was required. Existing non-empty flags and project values keep precedence. With neither endpoint variable set, tracing remains disabled by default.
+
+### Minimal profile export
+
+To limit data sent to the collector, keep the endpoint configured and add `profile: minimal`:
+
+```yaml
+telemetry:
+  exporter: "localhost:4317"
+  profile: minimal
+```
+
+Or select it for one invocation: `awf run my-workflow --otel-profile=minimal`. The same flag works with `awf resume <workflow-id>`. An endpoint is still required; the profile alone does not enable tracing. The default, empty profile retains the existing span set and attributes except for the removed root `user` field and newly available failure classification. Dashboards that use those fields should be updated.
+
+The exporter retains only `workflow.run`, `parallel`, `loop.for_each`, `loop.while`, `shell.execute`, `plugin.rpc`, and `agent.call` spans. It drops dynamic step and iteration spans, among others. Retained spans keep their trace relationships and timing, but only these attributes can be exported:
+
+| Type | Attribute keys |
+|------|----------------|
+| String | `workflow_id`, `attempt_id`, `parent_attempt_id`, `project_reference`, `workflow.outcome`, `step_occurrence_id`, `error.code`, `error.category`, `step.name`, `provider`, `model` |
+| Integer | `workflow_attempt`, `attempt_ordinal`, `exit_code`, `tokens_input`, `tokens_output`, `tokens_cached_input`, `tokens_total`, `tokens_used` |
+| Boolean | `tokens_estimated` |
+
+An attribute is exported only when present with the listed type; blank strings are omitted. For example, `workflow_id` and `attempt_id` let you join a resumed span to its audit entry, while an `agent.call` span can retain known token counts. `project_reference`, step names, provider names, and model names remain visible if set, so choose non-secret values for them. The exporter removes all other attributes, span events and links, and status descriptions. It replaces the resource with `service.name=awf` and the instrumentation scope with name `awf`, even if `telemetry.service_name` names a different service. Only a failed root `workflow.run` span retains OpenTelemetry `Error` status; other statuses become unset. Use the existing export profile if a dashboard depends on step spans, detailed attributes, or the configured service name.
+
+The root span no longer includes a `user` attribute in either profile. On failure, it may include `error.code` and `error.category` when the error has a recognized catalog code, including an unhandled non-zero command exit (`EXECUTION.COMMAND.FAILED`, category `EXECUTION`). Plain or unrecognized errors have no classification. Error messages and details are not part of this classification.
 
 ## Span Structure
 
@@ -141,8 +195,10 @@ The root span represents the entire workflow execution.
 - `workflow_id` — Stable workflow identity across resumes
 - `attempt_id` — Unique identity for this run or resume
 - `parent_attempt_id` — Immediate previous attempt on resumed runs; absent on initial runs
-- `user` — User who initiated the workflow
+- `workflow_attempt` — Integer run ordinal: 1 for the initial run, 2 for its first resume, and so on
+- `project_reference` — Exact project configuration value when set; absent when empty
 - `workflow.outcome` — Terminal `success`, `failure`, or `cancellation` on the root span
+- `error.code`, `error.category` — Recognized failure classification, when available
 
 **Example:**
 ```json
@@ -154,7 +210,10 @@ The root span represents the entire workflow execution.
     "workflow.name": "data-pipeline",
     "workflow.version": "1.2.0",
     "execution_id": "550e8400-e29b-41d4-a716-446655440000",
-    "user": "deploy-bot",
+    "workflow_id": "11111111-1111-4111-8111-111111111111",
+    "attempt_id": "550e8400-e29b-41d4-a716-446655440000",
+    "workflow_attempt": 1,
+    "project_reference": "team/payments",
     "workflow.outcome": "success"
   },
   "startTime": "2026-02-20T15:30:00Z",
@@ -165,7 +224,9 @@ The root span represents the entire workflow execution.
 
 Only the root span receives `workflow.outcome`. A failed workflow also sets its root span status to OpenTelemetry `Error`. Success and cancellation do not set an error status for the root span.
 
-The same correlation attributes are attached to child spans. `awf resume` uses the project's telemetry configuration and standard OpenTelemetry environment settings; a resumed attempt gets a new `attempt_id` while retaining `workflow_id`. Join spans with [plugin events](/cli/user-guide/plugin-events.md) and [audit entries](/cli/reference/audit-trail-schema.md) by `(workflow_id, attempt_id)`. Older telemetry is not backfilled.
+The same attempt correlation attributes are attached to child spans. `awf resume` uses the project's telemetry configuration and standard OpenTelemetry environment settings; a resumed attempt gets a new `attempt_id` and increments `workflow_attempt` while retaining `workflow_id`. Join spans with [plugin events](/cli/user-guide/plugin-events.md) and [audit entries](/cli/reference/audit-trail-schema.md) by `(workflow_id, attempt_id)`. Audit entries do not contain `workflow_attempt`. Older telemetry is not backfilled.
+
+The optional `project_reference` is also attached to execution child spans and isolated plugin RPC spans. It comes from the execution's saved state on resume, even if the current project configuration differs. It groups telemetry from one project but does not affect execution or authorization. See [project configuration](/cli/user-guide/configuration.md#project-reference-for-telemetry).
 
 ### Step Spans: `step.<name>`
 
@@ -190,21 +251,35 @@ Each step produces a child span.
 
 ### Agent Call Spans: `agent.call`
 
-LLM invocations produce a child span under the step.
+Each agent step produces a child span under the step, including when provider resolution or execution fails. Ordinary, session-tracked (`conversation: {}`), and interactive (`mode: conversation`) steps use the same attributes.
 
 **Attributes:**
-- `agent.provider` — Provider name (`claude`, `gemini`, `codex`, `openai`, etc.)
-- `agent.model` — Model identifier
-- `agent.tokens_used` — Total tokens used by the call
+- `step.name` — Step name from the workflow YAML, even if the provider cannot be resolved
+- `provider` — Resolved provider name, when resolution succeeds (for example, `claude` or `openai_compatible`)
+- `model` — Effective model from the provider result, when available. For `openai_compatible`, the requested model is used if no response supplies one.
+- `tokens_input` — Known input token count
+- `tokens_output` — Known output token count
+- `tokens_cached_input` — Known cached input token count, when reported
+- `tokens_total` — Known total token count
+- `tokens_used` — The same value as `tokens_total`, retained for consumers of the earlier aggregate attribute
+- `tokens_estimated` — `true` for an estimated count, `false` for a provider-reported count; present whenever at least one count is known
+
+Each count is independent: an absent count has no attribute, while a reported zero appears as `0`. If no count is known, all token attributes, including `tokens_estimated`, are absent. A partial result can supply known counts even if the step later fails. These attributes contain counts and identifiers, not prompts or completion text. See [token tracking](/cli/user-guide/agent-steps.md#token-tracking) for the corresponding workflow state fields.
 
 **Example:**
 ```json
 {
   "name": "agent.call",
   "attributes": {
-    "agent.provider": "claude",
-    "agent.model": "claude-opus-4-1",
-    "agent.tokens_used": 1250
+    "step.name": "analyze",
+    "provider": "openai_compatible",
+    "model": "effective-model",
+    "tokens_input": 11,
+    "tokens_cached_input": 3,
+    "tokens_output": 6,
+    "tokens_total": 17,
+    "tokens_used": 17,
+    "tokens_estimated": false
   },
   "parentSpanID": "...",
   "status": "OK"
@@ -266,21 +341,29 @@ Loops produce a parent span with child spans for each iteration.
 
 ### Shell Command Spans: `shell.execute`
 
-Shell command execution produces a span with sanitized command details.
+Each command invocation produces its own span, including the first attempt and every retry. A non-retrying command has one span.
+
+Previously, a retrying command step had one `shell.execute` span around the entire retry sequence. Dashboards that counted those spans as command steps must now group them by `(workflow_id, attempt_id, step_occurrence_id)` to count step executions, or count spans directly to measure command invocations. Older spans do not have `step_occurrence_id` or attempt ordinals.
 
 **Attributes:**
-- `shell.command` — Command line (secrets masked)
-- `shell.exit_code` — Exit code from the command
+- `step_occurrence_id` — Opaque UUID shared by this step execution's command attempts and `step.retrying` events; a separate execution gets a new ID
+- `attempt_ordinal` — Integer command attempt number, starting at 1 for each step occurrence
+- `workflow_attempt` — Integer run or resume number, shared with the enclosing workflow span
+- `exit_code` — Command result exit code when a result is available; absent if execution returns only an error
 
-**Security Note:** Variable values matching secret patterns (`SECRET_*`, `API_KEY*`, `PASSWORD*`) are automatically masked as `***` in span attributes.
+The span records an executor error when one is returned. Correlation fields contain identifiers and ordinals, not command text, inputs, prompts, output, or credentials. Plugin event metadata uses the string key `retry_ordinal` for the completed attempt that triggered a retry, while spans use the integer key `attempt_ordinal`. Join them by `(workflow_id, attempt_id, step_occurrence_id)`; a retry event with `retry_ordinal: "1"` follows span `attempt_ordinal: 1` and precedes span `attempt_ordinal: 2` after backoff. Cancellation during backoff produces no retry event or subsequent command span. See [Plugin Events](/cli/user-guide/plugin-events.md#step-events).
 
 **Example:**
 ```json
 {
   "name": "shell.execute",
   "attributes": {
-    "shell.command": "curl -H 'Authorization: Bearer ***'",
-    "shell.exit_code": 0
+    "workflow_id": "11111111-1111-4111-8111-111111111111",
+    "attempt_id": "550e8400-e29b-41d4-a716-446655440000",
+    "workflow_attempt": 1,
+    "step_occurrence_id": "b449d377-9ded-49bb-a2a5-a59bc441ae99",
+    "attempt_ordinal": 2,
+    "exit_code": 0
   }
 }
 ```
@@ -437,17 +520,15 @@ workflow.run [data-pipeline]
 
 ### Traces not appearing
 
-1. **Verify exporter is running:**
-   ```bash
-   curl -X POST http://localhost:4317/v1/traces -d '{}' -v
-   ```
-   Should not return connection refused.
+1. **Verify exporter is running:** Check that your OTLP gRPC collector listens on the configured host and port (for the bundled Jaeger setup, `localhost:4317`).
 
 2. **Check endpoint configuration:**
    ```bash
    export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
-   awf run my-workflow --otel-exporter=otlp --verbose
+   awf run my-workflow --verbose
    ```
+
+   A non-empty project exporter or explicit `--otel-exporter` value takes precedence over this variable. Check `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` too: it takes precedence over `OTEL_EXPORTER_OTLP_ENDPOINT`.
 
 3. **Verify service name:**
    - In Jaeger UI, the service dropdown lists all services that sent spans
@@ -460,7 +541,7 @@ If the OTLP endpoint is unreachable:
 - Workflow execution continues normally (NFR-003 graceful degradation)
 - Spans are dropped silently to avoid blocking the workflow
 
-No errors are raised — tracing is designed to be non-disruptive.
+Exporter initialization failures disable tracing and let the workflow continue. An invalid profile is a user error and stops the command before workflow execution.
 
 ### Too many spans
 
@@ -473,7 +554,7 @@ Large workflows (100+ steps) can generate thousands of spans. Most backends hand
 ## Performance
 
 - **Overhead:** < 5% for workflows under 100 steps when tracing is enabled
-- **Disabled (default):** Zero measurable overhead when `--otel-exporter=none` or flag omitted
+- **Disabled (default):** No exporter is initialized when the flag, project config, and both endpoint environment variables provide no endpoint
 - **Shutdown:** Pending spans are flushed within 5 seconds on process exit
 
 ## See Also

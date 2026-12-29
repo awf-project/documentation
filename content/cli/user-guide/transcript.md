@@ -32,7 +32,7 @@ The `type` field uses a closed vocabulary. Every line in the file is one of:
 | `step.started` | Any step begins (`agent`, `command`, `operation`, `terminal`, `parallel`, `for_each`, `while`, custom) |
 | `step.completed` | Any step ends |
 | `step.call_workflow.started` | Parent emits a sub-workflow invocation; carries `child_run_id` |
-| `step.call_workflow.completed` | Parent observes sub-workflow completion |
+| `step.call_workflow.completed` | Parent observes sub-workflow completion or failure after the child starts |
 | `message.user` | Agent seam — resolved user prompt + composed `system_prompt` |
 | `message.assistant` | Agent reply, normalized into `ContentBlock`s |
 | `tool.call` | A tool invocation begins (router seam or agent-emitted) |
@@ -72,10 +72,15 @@ The existing per-provider `DisplayEvent` output is **not** changed; the transcri
 
 ## Sub-Workflow Linkage
 
-When a parent run invokes `call_workflow`, AWF writes the child run to its own file. Linkage is bidirectional:
+When a parent run starts a child through `call_workflow`, AWF writes the child run to its own file. Linkage is bidirectional:
 
 - The **parent** emits `step.call_workflow.started` carrying `child_run_id`.
 - The **child** writes every lifecycle event with `parent_run_id` populated.
+- After the child ends, the **parent** emits `step.call_workflow.completed` with the same `child_run_id`. If the child returns a failure while the parent remains active, its payload includes the error; the parent also emits `step.completed` for the failed call with `status: "failed"` and the error.
+
+If the child's prerequisites fail before it starts, there is no child transcript or `step.call_workflow.started` / `step.call_workflow.completed` event. The parent still emits `step.completed` for the failed call and may follow its `on_failure` route. Circular calls and calls beyond the nesting limit also record a failed call step in the invoking transcript; these structural errors stop execution even when `on_failure` is set.
+
+If the parent is cancelled while the child runs, the call state is marked failed, but this cancellation path does not emit the new `step.completed` event.
 
 Each file is self-contained — one `seq` series per file, reconstructable in isolation. Reading both files yields a single connected execution tree.
 
@@ -105,6 +110,10 @@ Consumers subscribe to the recorder to receive events as they are written. Fan-o
 
 `<run-id>` is the same UUID v4 used by the audit trail and the state machine — there is no separate ID infrastructure.
 
+For `awf serve`, the root `--storage` flag selects the directory containing `transcripts/`. Each concurrent HTTP execution has its own transcript; a child workflow has a separate run ID and transcript linked to its parent through the `call_workflow` events.
+
+If transcript storage cannot be initialized, execution continues without a transcript file. Workflow state and terminal status still reflect the run outcome; recorder initialization details are not included in command output or HTTP events.
+
 ## Querying the Transcript
 
 The format is JSONL, so standard tooling works:
@@ -130,6 +139,10 @@ jq -r 'select(.type == "step.started") | "\(.seq)\t\(.path)\t\(.payload.kind)"' 
 
 # Follow nested sub-workflows: find every child run referenced by a parent
 jq -r 'select(.type == "step.call_workflow.started") | .child_run_id' \
+  storage/transcripts/<run-id>.jsonl
+
+# Find failed call steps, including failures before a child starts
+jq 'select(.type == "step.completed" and .payload.kind == "call_workflow" and .payload.status == "failed") | {path, error: .payload.error}' \
   storage/transcripts/<run-id>.jsonl
 ```
 
