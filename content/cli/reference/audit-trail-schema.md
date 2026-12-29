@@ -15,6 +15,9 @@ All entries follow a common envelope with event-specific fields added:
 {
   "event": "workflow.started | workflow.completed",
   "execution_id": "unique-uuid-v4",
+  "workflow_id": "stable-workflow-uuid",
+  "attempt_id": "attempt-uuid",
+  "parent_attempt_id": "previous-attempt-uuid (resumes only)",
   "timestamp": "2026-02-20T23:15:42.123+01:00",
   "user": "operating-system-username",
   "workflow_name": "workflow-name",
@@ -32,7 +35,10 @@ All entries follow a common envelope with event-specific fields added:
 | Field | Type | Required | Example | Notes |
 |-------|------|----------|---------|-------|
 | `event` | string | yes | `"workflow.started"` | Event type: one of `workflow.started`, `workflow.completed` |
-| `execution_id` | string | yes | `"550e8400-e29b-41d4-a716-446655440000"` | UUID v4, shared between paired start/completed entries for correlation |
+| `execution_id` | string | yes | `"550e8400-e29b-41d4-a716-446655440000"` | Existing attempt execution identifier, shared between paired start/completed entries |
+| `workflow_id` | string | yes for new entries | `"550e8400-e29b-41d4-a716-446655440000"` | Stable across the first run and its resumes |
+| `attempt_id` | string | yes for new entries | `"2f58e477-4c38-4a2c-bc80-f65c989cb8f0"` | Unique per attempt; shared by its start and completion entries |
+| `parent_attempt_id` | string | resumed attempts only | `"550e8400-e29b-41d4-a716-446655440000"` | ID of the immediately preceding attempt; omitted for an initial run |
 | `timestamp` | string | yes | `"2026-02-20T23:15:42.123+01:00"` | ISO 8601 format with millisecond precision and timezone offset |
 | `user` | string | yes | `"deploy-bot"` | OS username of effective user (resolves via `user.Current().Username`, fallback to `USER` env var, then `"unknown"`) |
 | `workflow_name` | string | yes | `"deploy-app"` | Workflow name from YAML definition |
@@ -84,16 +90,16 @@ Emitted when a workflow execution begins, capturing **intent** (before execution
 
 ### `workflow.completed` Event
 
-Emitted when a workflow execution ends (success or failure), capturing **outcome**.
+Emitted when a workflow execution ends (success, failure, or cancellation), capturing **outcome**.
 
 **Additional Fields:**
 
 | Field | Type | Required | Example | Notes |
 |-------|------|----------|---------|-------|
-| `status` | string | yes | `"success"` or `"failure"` | Final execution status |
-| `exit_code` | integer | yes | `0` (success) or non-zero (failure) | Process exit code |
+| `status` | string | yes | `"success"`, `"failure"`, or `"cancellation"` | Final execution outcome; use this field to distinguish cancellation from failure |
+| `exit_code` | integer | yes | `0` (success) or non-zero (failure or cancellation) | Normalized execution exit code |
 | `duration_ms` | integer | yes | `30333` | Elapsed milliseconds from execution start to completion |
-| `error` | string | no | `"step 'deploy' failed: connection timeout"` | Error description if status is `"failure"`. Omitted if status is `"success"` (not empty string). |
+| `error` | string | no | `"step 'deploy' failed: connection timeout"` | Error description if status is `"failure"` or `"cancellation"`. Omitted if status is `"success"` (not empty string). |
 
 **Success Example:**
 
@@ -128,15 +134,31 @@ Emitted when a workflow execution ends (success or failure), capturing **outcome
 }
 ```
 
+**Cancellation Example:**
+
+```json
+{
+  "event": "workflow.completed",
+  "execution_id": "550e8400-e29b-41d4-a716-446655440000",
+  "timestamp": "2026-02-20T23:16:12.456+01:00",
+  "user": "deploy-bot",
+  "workflow_name": "deploy-app",
+  "status": "cancellation",
+  "exit_code": 3,
+  "duration_ms": 30333,
+  "schema_version": 1
+}
+```
+
 ### Completion Exit-Code Invariant
 
 New `workflow.completed` entries use a consistent status/code pair:
 
 - `status: "success"` always has `exit_code: 0`.
 - `status: "failure"` always has a non-zero `exit_code`.
-- Cancelled executions have audit status `failure`.
+- `status: "cancellation"` has a non-zero `exit_code`; it covers context cancellation, deadlines, and signal interruption.
 - An explicit non-zero code from the execution or failed step is preserved.
-- An uncategorized failure, including a cancellation without a more precise code, uses exit code `3` (execution error).
+- A failure or cancellation without a more precise code uses exit code `3` (execution error).
 
 The execution history record and audit event receive the same normalized exit
 code when both writes succeed. This applies to new records only; existing
@@ -254,7 +276,7 @@ All input values are masked as `"***"` in the application layer, regardless of k
 The `schema_version` field enables forward compatibility:
 
 - **Current**: `1`
-- **Future**: When schema changes (e.g., new fields added), version increments
+- **Additive correlation fields**: New entries retain version `1`; older entries may lack the fields
 - **Consumers**: Should branch on `schema_version` to handle multiple formats
 - **Migration**: No migration tools needed; old and new entries coexist in the same file
 
@@ -291,6 +313,9 @@ jq '.' ~/.local/share/awf/audit.jsonl
 ```bash
 # Failed executions only
 jq 'select(.status == "failure")' ~/.local/share/awf/audit.jsonl
+
+# Cancelled executions only
+jq 'select(.status == "cancellation")' ~/.local/share/awf/audit.jsonl
 
 # Successful executions only
 jq 'select(.status == "success")' ~/.local/share/awf/audit.jsonl

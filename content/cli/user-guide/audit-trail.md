@@ -12,7 +12,7 @@ When audit logging is enabled and writes succeed, AWF records two JSONL entries 
 When you run a workflow, AWF automatically appends two entries to the audit trail file:
 
 1. **`workflow.started`** — written immediately when execution begins (captures intent)
-2. **`workflow.completed`** — written when execution ends, whether success or failure (captures outcome)
+2. **`workflow.completed`** — written when execution ends, whether successful, failed, or cancelled (captures outcome)
 
 Both entries share the same `execution_id`, enabling correlation.
 
@@ -26,17 +26,30 @@ awf run deploy-app --input env=staging
 {"event":"workflow.completed","execution_id":"550e8400-...","timestamp":"2026-02-20T23:16:12.456+01:00","user":"deploy-bot","workflow_name":"deploy-app","status":"success","exit_code":0,"duration_ms":30333,"schema_version":1}
 ```
 
+## Correlate runs and resumes
+
+Each `awf run` creates a workflow ID and an attempt ID. A successful `awf resume` keeps the same `workflow_id`, creates a new `attempt_id`, and sets `parent_attempt_id` to the immediately preceding attempt. The first attempt has no `parent_attempt_id` in audit JSON. Both audit entries for one attempt carry the same values; `execution_id` remains available for existing consumers.
+
+Use `workflow_id` to group all attempts of one workflow and `attempt_id` to distinguish or deduplicate attempts. Following `parent_attempt_id` reconstructs the resume chain. These IDs also appear in plugin event metadata and OTLP span attributes, so records from the three channels can be joined on `(workflow_id, attempt_id)`. Plugin metadata carries an empty `parent_attempt_id` for a first attempt; audit JSON and OTLP spans omit it.
+
+```bash
+jq 'select(.workflow_id == "WORKFLOW_ID") | {event, workflow_id, attempt_id, parent_attempt_id, status}' "$HOME/.local/share/awf/audit.jsonl"
+```
+
+Older audit records are not backfilled and may lack these fields. An unavailable OTLP receiver does not remove IDs from locally written audit and event records. See the [audit field reference](/cli/reference/audit-trail-schema.md) and [tracing guide](/cli/user-guide/tracing.md).
+
 ## Completion Status and Exit Codes
 
 Completion records use an unambiguous status/code pair:
 
 - Successful executions are recorded as `status: "success"` with `exit_code: 0`.
 - Failed executions are recorded as `status: "failure"` with a non-zero exit code.
+- Cancelled executions are recorded as `status: "cancellation"` with a non-zero exit code. This includes signal interruption and context deadlines.
 - Explicit non-zero codes from a failed command, provider, plugin, custom step, or terminal state are preserved.
-- Failures without a more precise code use exit code `3` (`Execution Error`). Cancelled executions have audit status `failure` and also use code `3` when they have no more precise code.
+- Failures and cancellations without a more precise code use exit code `3` (`Execution Error`).
 
 Each initial or resumed execution attempt is finalized once. A cancelled attempt
-is recorded as `cancelled` in execution history and `failure` in the audit trail.
+is recorded as `cancelled` in execution history and `cancellation` in the audit trail.
 
 AWF normalizes the outcome before writing it, so the execution history and audit
 trail contain the same exit code when both writes succeed. This correction applies
@@ -97,6 +110,9 @@ jq -s 'group_by(.execution_id) | length' audit.jsonl
 
 # Find failed executions
 jq 'select(.status == "failure")' audit.jsonl
+
+# Find cancelled executions
+jq 'select(.status == "cancellation")' audit.jsonl
 
 # Detect abnormal terminations (orphaned start entries)
 jq -s 'group_by(.execution_id) | map(select(length == 1)) | .[] | .[0]' audit.jsonl

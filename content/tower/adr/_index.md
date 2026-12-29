@@ -49,6 +49,8 @@ Numbers are never reused. If a decision is reversed, the original ADR is marked 
 | [0009](/tower/adr/0009-defer-apply-edits-extension-callbacks.md)         | Defer Extension Callbacks After Workspace Apply-Edits   | Proposed |
 | [0010](/tower/adr/0010-stage-daemon-startup-and-capability-readiness.md) | Stage Daemon Startup and Capability Readiness           | Proposed |
 | [0011](/tower/adr/0011-host-owned-agent-memory-storage.md)               | Use Host-Owned Namespaced Storage for Agent Memory      | Proposed |
+| [0012](/tower/adr/0012-per-extension-generation-reload.md)                | Reload Stateless Extensions Through Per-Extension Generations | Proposed |
+| [0013](/tower/adr/0013-persistent-workspace-event-replay.md)                | Persist Workspace Events for Independent Replay | Proposed |
 
 <!--
   Update this table as ADRs are added. Format:

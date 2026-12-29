@@ -7,6 +7,10 @@ aliases: ["/cli/docs/user-guide/plugin-events/"]
 
 Plugin Events enable real-time communication between AWF core and plugins, and between plugins themselves. This guide covers subscribing to workflow lifecycle events, emitting custom events, and building event-driven plugins.
 
+## Workflow attempt correlation
+
+Workflow execution events carry `workflow_id`, `attempt_id`, and `parent_attempt_id` in plugin metadata. The workflow ID stays the same across `awf run` and its resumes; each attempt gets a distinct attempt ID. On an initial run, `parent_attempt_id` is an empty string. On a resume, it identifies the immediately preceding attempt. Join these values with the [audit trail](/cli/reference/audit-trail-schema.md) and [OTLP spans](/cli/user-guide/tracing.md) using `(workflow_id, attempt_id)`; deduplicate replayed records by `attempt_id`.
+
 ## Overview
 
 AWF emits structured events at each step of workflow execution:
@@ -124,20 +128,22 @@ Metadata: map[string]string{
     "workflow_id":   "wf-abc-123",
     "workflow_name": "deploy-app",
     "duration":      "45s",
-    "status":        "success",
+    "outcome":       "success",
 }
 ```
 
-**`workflow.failed`** — Emitted when workflow fails
+**`workflow.failed`** — Emitted when a workflow fails or is cancelled. Subscribe to this event for both cases and inspect `outcome` to distinguish them.
 
 ```go
 Metadata: map[string]string{
     "workflow_id":    "wf-abc-123",
     "workflow_name":  "deploy-app",
-    "error_message":  "step 'deploy' failed: exit code 1",
-    "failed_step":    "deploy",
+    "error":          "step 'deploy' failed: exit code 1",
+    "outcome":        "failure",
 }
 ```
+
+A cancelled workflow retains the `workflow.failed` event type and carries `outcome: "cancellation"`. Terminal workflow events use the values `success`, `failure`, and `cancellation`; do not infer the result from event type or error text alone.
 
 ### Step Events
 

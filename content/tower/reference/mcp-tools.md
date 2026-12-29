@@ -232,6 +232,41 @@ server-defined range (`-32000` to `-32099`). `-32001` is for an unknown **tool n
 The native tools are always available, regardless of which extensions are loaded. Their
 names are undecorated (no namespace prefix).
 
+### tower_extension_reload
+
+Replace one already running, enabled extension that declares `reload = "stateless"`. This is an explicit operation; it does not build the candidate or discover a new extension. The daemon rereads the selected extension source and starts its current executable as a supervised candidate. See [Reload a running extension](/tower/user-guide/reload-running-extension.md) for setup and use.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `extension` | string | yes | Nonempty manifest name of the running extension. No other request fields are accepted. |
+
+**Request arguments**
+
+```json
+{ "extension": "weather" }
+```
+
+**Result after activation**
+
+```json
+{
+  "outcome": "activated",
+  "extension": "weather",
+  "active_build": "<new build id>",
+  "previous_build": "<old build id>",
+  "active_generation": "<new process generation>",
+  "previous_generation": "<old process generation>",
+  "reason": null,
+  "restart_required": false
+}
+```
+
+`outcome` is `activated`, `rejected`, `aborted`, or `reload_not_configured`. Build IDs identify executable content; generation IDs identify process instances. The four build and generation fields and `reason` are `null` when not applicable. A committed activation can report `reason.code: "cleanup_failed"` if retirement of the previous process fails; its `active_build` still identifies the replacement.
+
+For `rejected` and `aborted`, `reason` has a stable `code` and a `field` that is usually `null`. A `contract_mismatch` supplies one `field`: `identity`, `protocol_version`, `reload_policy`, `permissions`, `capabilities`, `events`, `tool_set`, `tool_description`, or `tool_schema`. It sets `restart_required: true`; apply the contract change with a daemon restart. Other reason codes are `unknown_extension`, `disabled`, `quarantined`, `unsupported`, `not_running`, `state_owned`, `concurrent_reload`, `candidate_crashed`, `candidate_initialize_failed`, `candidate_initialize_timed_out`, `candidate_exited`, `mutation_denied`, `event_buffer_overflow`, `drain_deadline_exceeded`, `active_generation_changed`, `daemon_stopping`, and `cleanup_failed`.
+
+`reload_not_configured` has `reason: null` and indicates that `[extensions.reload]` lacks at least one required positive bound. Malformed or empty arguments return `-32602 InvalidParams`. Cancellation and internal failures use the normal MCP tool error mapping.
+
 ### tower_list_projects
 
 List the projects explicitly configured under `[projects].queryable`. The result

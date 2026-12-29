@@ -15,6 +15,10 @@ MCP Proxy intercepts tool calls from AI agents and routes them through an AWF-co
 
 The proxy is configured per-step via the `mcp_proxy:` block in your workflow YAML.
 
+Enabled proxy tools are available when an agent step runs through `awf run`, an HTTP execution started by `awf serve`, or `awf resume`. The same configured tool set is retained across turns in a conversation step. The proxy does not advertise disabled tools or plugin operations outside the configured `expose` list. Providers in coexistence mode can still expose native tools; see [Supported Providers](#supported-providers). For roles used alongside proxy tools, see [Agent Roles](/cli/user-guide/agent-steps.md#agent-roles).
+
+Each HTTP execution uses its own tool router. Concurrent requests therefore keep their tool calls separate, and cancelling an execution closes its proxy resources. CLI-based providers use a proxy subprocess for the step; `openai_compatible` binds the HTTP tool router to that execution.
+
 ## Why Use MCP Proxy?
 
 **Observability**: Without the proxy, agent tool calls are opaque — you see only the final output. With the proxy, you get:
